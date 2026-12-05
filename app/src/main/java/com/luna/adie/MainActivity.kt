@@ -49,7 +49,6 @@ fun LunaAdieApp(vm: LunaViewModel = viewModel()) {
         topBar = {
             IdeTopBar(
                 fileName = vm.fileName,
-                    language = vm.language,
                 language = vm.language,
                 onFileNameClick = { showRenameDialog = true },
                 onSave = { vm.saveCurrentFile() },
