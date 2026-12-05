@@ -64,7 +64,7 @@ object ApkBuilder {
             val signedApk = File(buildDir, "${appName.substringBeforeLast('.')}.apk")
 
             onStageChange(BuildStage.PACKAGING)
-            onLog("Injecting code into Runner APK...")
+            onLog("Packaging Luna App APK...")
 
             CountingOutputStream(FileOutputStream(unsignedApk)).use { countingOut ->
                 ZipOutputStream(countingOut).use { zos ->
@@ -78,11 +78,12 @@ object ApkBuilder {
                                     name == "assets/luna_meta.properties"
                                 if (!skip && !entry.isDirectory) {
                                     val data = zis.readBytes()
-                                    if (name == "resources.arsc") {
+                                    if (name == "resources.arsc" || name.endsWith(".so")) {
                                         zos.flush()
+                                        val align = if (name.endsWith(".so")) 16384 else 4
                                         val nameBytes = name.toByteArray(Charsets.UTF_8)
-                                        val mod = ((countingOut.count + 30 + nameBytes.size) % 4).toInt()
-                                        val pad = if (mod == 0) 0 else 4 - mod
+                                        val mod = ((countingOut.count + 30 + nameBytes.size) % align).toInt()
+                                        val pad = if (mod == 0) 0 else align - mod
                                         val crc = CRC32().apply { update(data) }.value
                                         val storedEntry = ZipEntry(name).apply {
                                             method = ZipEntry.STORED
@@ -106,7 +107,6 @@ object ApkBuilder {
                         }
                     }
 
-                    // Inject user's pasted code and metadata
                     zos.putNextEntry(ZipEntry("assets/luna_code.txt"))
                     zos.write(code.toByteArray(Charsets.UTF_8))
                     zos.closeEntry()
@@ -137,7 +137,6 @@ object ApkBuilder {
                 .sign()
 
             unsignedApk.delete()
-
             onStageChange(BuildStage.BUILD_SUCCESS)
             onLog("Build Success -> ${signedApk.name} (${signedApk.length()} bytes)")
             onStageChange(BuildStage.READY_TO_INSTALL)
