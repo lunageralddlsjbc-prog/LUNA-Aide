@@ -10,6 +10,7 @@ import android.os.Build
 import android.speech.RecognizerIntent
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.widget.FrameLayout
@@ -64,9 +65,18 @@ fun PreviewScreen(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var lastCapturedPhoto by remember { mutableStateOf<Bitmap?>(null) }
     var pendingNotification by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pendingWebPermission by remember { mutableStateOf<PermissionRequest?>(null) }
 
     fun evalJs(js: String) {
         webViewRef?.post { webViewRef?.evaluateJavascript(js, null) }
+    }
+
+    val webCamPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val req = pendingWebPermission
+        pendingWebPermission = null
+        if (req != null) {
+            if (granted) req.grant(req.resources) else req.deny()
+        }
     }
 
     val takePhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp ->
@@ -153,8 +163,10 @@ fun PreviewScreen(
                         WebView(ctx).apply {
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
+                            settings.mediaPlaybackRequiresUserGesture = false
                             addJavascriptInterface(object {
                                 @JavascriptInterface fun takePhoto() { post { launchCameraCapture() } }
+                                @JavascriptInterface fun savePhoto(dataUrl: String): String = LunaDeviceHelper.savePhotoToGallery(ctx, dataUrl)
                                 @JavascriptInterface fun setFlash(on: Boolean): Boolean = LunaDeviceHelper.setFlashlight(ctx, on)
                                 @JavascriptInterface fun startVoice() { post { launchVoiceInput() } }
                                 @JavascriptInterface fun vibrate(ms: Long) { LunaDeviceHelper.vibrate(ctx, ms) }
@@ -165,6 +177,21 @@ fun PreviewScreen(
                                 @JavascriptInterface fun deviceInfo(): String = LunaDeviceHelper.getDeviceInfoJson(ctx)
                             }, "LunaDevice")
                             webChromeClient = object : WebChromeClient() {
+                                override fun onPermissionRequest(request: PermissionRequest) {
+                                    post {
+                                        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in request.resources) {
+                                            val ok = ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                                            if (ok) {
+                                                request.grant(request.resources)
+                                            } else {
+                                                pendingWebPermission = request
+                                                webCamPermLauncher.launch(Manifest.permission.CAMERA)
+                                            }
+                                        } else {
+                                            request.grant(request.resources)
+                                        }
+                                    }
+                                }
                                 override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
                                     val sev = if (msg.messageLevel() == ConsoleMessage.MessageLevel.ERROR) LogSeverity.ERROR else LogSeverity.INFO
                                     onRuntimeLog(sev, "JS: ${msg.message()}")
@@ -236,12 +263,7 @@ private fun RenderUiNode(
                     .background(Color(0xFF0C1017)).border(1.dp, Color(0xFF2B3442), RoundedCornerShape(14.dp))
             ) {
                 if (lastPhoto != null) {
-                    Image(
-                        bitmap = lastPhoto.asImageBitmap(),
-                        contentDescription = "Captured Photo",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    Image(bitmap = lastPhoto.asImageBitmap(), contentDescription = "Captured Photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 } else {
                     Column(modifier = Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Rounded.CameraAlt, contentDescription = "Camera", tint = LunaColors.SynType, modifier = Modifier.size(44.dp))
@@ -257,9 +279,7 @@ private fun RenderUiNode(
                         val next = !flashOn
                         if (onToggleFlash(next)) flashOn = next
                         onRuntimeLog(LogSeverity.INFO, "Hardware Torch: ${if (flashOn) "ON" else "OFF"}")
-                    }) {
-                        Icon(Icons.Rounded.FlashOn, contentDescription = "Flash", tint = if (flashOn) LunaColors.WarningYellow else Color.White)
-                    }
+                    }) { Icon(Icons.Rounded.FlashOn, contentDescription = "Flash", tint = if (flashOn) LunaColors.WarningYellow else Color.White) }
                     Surface(onClick = onTakePhoto, shape = CircleShape, color = Color.White, modifier = Modifier.size(48.dp)) {}
                     IconButton(onClick = { lensText = if (lensText == "BACK") "FRONT" else "BACK"; onRuntimeLog(LogSeverity.INFO, "Lens -> $lensText") }) {
                         Icon(Icons.Rounded.Cameraswitch, contentDescription = "Switch", tint = Color.White)

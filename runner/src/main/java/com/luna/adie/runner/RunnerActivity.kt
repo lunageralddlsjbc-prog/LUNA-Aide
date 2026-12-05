@@ -3,6 +3,7 @@ package com.luna.adie.runner
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.*
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -19,6 +20,8 @@ import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.widget.*
 import dev.ffmpegkit.llama.Llama
@@ -47,6 +50,7 @@ class RunnerActivity : Activity() {
     private var webViewRef: WebView? = null
     private var isModelReady = false
     private var pendingNotif: Pair<String, String>? = null
+    private var pendingWebPerm: PermissionRequest? = null
 
     companion object {
         private const val REQ_PICK_GGUF = 9001
@@ -54,6 +58,7 @@ class RunnerActivity : Activity() {
         private const val REQ_VOICE = 9003
         private const val REQ_CAM_PERM = 9004
         private const val REQ_NOTIF_PERM = 9005
+        private const val REQ_WEB_CAM_PERM = 9006
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -74,8 +79,25 @@ class RunnerActivity : Activity() {
                 val webView = WebView(this).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    settings.mediaPlaybackRequiresUserGesture = false
                     addJavascriptInterface(GgufJsBridge(), "LunaGGUF")
                     addJavascriptInterface(DeviceJsBridge(), "LunaDevice")
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onPermissionRequest(request: PermissionRequest) {
+                            runOnUiThread {
+                                if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in request.resources) {
+                                    if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                        request.grant(request.resources)
+                                    } else {
+                                        pendingWebPerm = request
+                                        requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_WEB_CAM_PERM)
+                                    }
+                                } else {
+                                    request.grant(request.resources)
+                                }
+                            }
+                        }
+                    }
                     loadDataWithBaseURL("http://127.0.0.1:8080/", code, "text/html", "UTF-8", null)
                 }
                 webViewRef = webView
@@ -120,11 +142,19 @@ class RunnerActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
-        if (requestCode == REQ_CAM_PERM && granted) {
-            startActivityForResult(Intent(MediaStore.ACTION_IMAGE_CAPTURE), REQ_TAKE_PHOTO)
-        } else if (requestCode == REQ_NOTIF_PERM && granted) {
-            pendingNotif?.let { showRealNotification(it.first, it.second) }
-            pendingNotif = null
+        when (requestCode) {
+            REQ_CAM_PERM -> if (granted) startActivityForResult(Intent(MediaStore.ACTION_IMAGE_CAPTURE), REQ_TAKE_PHOTO)
+            REQ_NOTIF_PERM -> if (granted) {
+                pendingNotif?.let { showRealNotification(it.first, it.second) }
+                pendingNotif = null
+            }
+            REQ_WEB_CAM_PERM -> {
+                val req = pendingWebPerm
+                pendingWebPerm = null
+                if (req != null) {
+                    if (granted) req.grant(req.resources) else req.deny()
+                }
+            }
         }
     }
 
@@ -133,10 +163,7 @@ class RunnerActivity : Activity() {
         nm.createNotificationChannel(NotificationChannel("luna_alerts", "Luna Alerts", NotificationManager.IMPORTANCE_HIGH))
         val n = Notification.Builder(this, "luna_alerts")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(title)
-            .setContentText(msg)
-            .setAutoCancel(true)
-            .build()
+            .setContentTitle(title).setContentText(msg).setAutoCancel(true).build()
         nm.notify(System.currentTimeMillis().toInt(), n)
     }
 
@@ -191,9 +218,7 @@ class RunnerActivity : Activity() {
         }
     }
 
-    private fun notifyJs(js: String) {
-        webViewRef?.post { webViewRef?.evaluateJavascript(js, null) }
-    }
+    private fun notifyJs(js: String) { webViewRef?.post { webViewRef?.evaluateJavascript(js, null) } }
 
     inner class GgufJsBridge {
         @JavascriptInterface fun isAvailable(): Boolean = true
@@ -224,10 +249,30 @@ class RunnerActivity : Activity() {
             runOnUiThread {
                 if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                     startActivityForResult(Intent(MediaStore.ACTION_IMAGE_CAPTURE), REQ_TAKE_PHOTO)
-                } else {
-                    requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAM_PERM)
-                }
+                } else requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAM_PERM)
             }
+        }
+        @JavascriptInterface fun savePhoto(dataUrl: String): String {
+            return try {
+                val b64 = dataUrl.substringAfter("base64,", "")
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                val name = "LunaCam_${System.currentTimeMillis()}.jpg"
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/LunaCam")
+                    }
+                    val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    if (uri != null) {
+                        contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                        return "Saved to Gallery: Pictures/LunaCam/$name"
+                    }
+                }
+                val dir = File(filesDir, "luna_storage").apply { mkdirs() }
+                File(dir, name).writeBytes(bytes)
+                "Saved: $name"
+            } catch (e: Exception) { "Save error: ${e.message}" }
         }
         @JavascriptInterface fun setFlash(on: Boolean): Boolean = try {
             val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -260,9 +305,7 @@ class RunnerActivity : Activity() {
                     checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                     pendingNotif = title to msg
                     requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF_PERM)
-                } else {
-                    showRealNotification(title, msg)
-                }
+                } else showRealNotification(title, msg)
             }
         }
         @JavascriptInterface fun saveFile(name: String, body: String): String {
