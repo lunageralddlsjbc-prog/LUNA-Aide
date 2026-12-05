@@ -1,10 +1,13 @@
 package com.luna.adie.engine
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.android.apksig.ApkSigner
@@ -48,6 +51,34 @@ object ApkBuilder {
             data = Uri.parse("package:${context.packageName}")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
+
+    suspend fun saveBytesToDownloads(
+        context: Context,
+        exportName: String,
+        mimeType: String,
+        bytes: ByteArray
+    ): String = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, exportName)
+                put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(MediaStore.Downloads.RELATIVE_PATH, "Download/LunaBuilds")
+            }
+            val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Cannot save to Downloads")
+            context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                ?: throw IllegalStateException("Cannot write output stream")
+            "Saved to Downloads/LunaBuilds/$exportName"
+        } else {
+            val dir = File(
+                context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
+                "LunaBuilds"
+            ).apply { mkdirs() }
+            val outFile = File(dir, exportName)
+            outFile.writeBytes(bytes)
+            "Saved: ${outFile.absolutePath}"
+        }
+    }
 
     suspend fun buildApk(
         context: Context,
@@ -170,7 +201,7 @@ object ApkBuilder {
             onStageChange(BuildStage.BUILD_SUCCESS)
             onLog("Build Success -> ${signedApk.name} (${signedApk.length()} bytes)")
             onStageChange(BuildStage.READY_TO_INSTALL)
-            BuildOutcome(true, signedApk, "$appLabel ($packageId) ready to install!")
+            BuildOutcome(true, signedApk, "$appLabel ($packageId) ready!")
         } catch (e: Exception) {
             onStageChange(BuildStage.FAILED)
             BuildOutcome(false, null, "Build error: ${e.message}")

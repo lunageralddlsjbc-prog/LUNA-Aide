@@ -33,11 +33,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.luna.adie.engine.ApkBuilder
 import com.luna.adie.model.AppLogoPreset
 import com.luna.adie.model.BuildStage
+import com.luna.adie.model.IdeLanguage
 import com.luna.adie.ui.theme.LunaColors
 
 @Composable
 fun InstallScreen(
     fileName: String,
+    language: IdeLanguage,
     appName: String,
     packageId: String,
     logoPreset: AppLogoPreset,
@@ -50,6 +52,8 @@ fun InstallScreen(
     onSelectLogoPreset: (AppLogoPreset) -> Unit,
     onPickPhotoLogo: (Uri) -> Unit,
     onBuildAndInstall: () -> Unit,
+    onSaveApkToFile: () -> Unit,
+    onSaveSourceToDownloads: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -71,6 +75,7 @@ fun InstallScreen(
     }
 
     val installAllowed = hasSuccessfulRun && !hasErrors
+    val isBusy = buildStage == BuildStage.BUILDING || buildStage == BuildStage.PACKAGING
 
     Column(
         modifier = modifier
@@ -80,7 +85,7 @@ fun InstallScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Build & Install APK", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Text("Build, Save & Install App", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
 
         Card(
             colors = CardDefaults.cardColors(containerColor = LunaColors.CardBg),
@@ -175,7 +180,7 @@ fun InstallScreen(
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold
                 )
-                if (buildStage == BuildStage.BUILDING || buildStage == BuildStage.PACKAGING) {
+                if (isBusy) {
                     Spacer(Modifier.height(10.dp))
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
@@ -183,12 +188,38 @@ fun InstallScreen(
         }
 
         if (!installAllowed) {
-            Text("Fix error first and press RUN cleanly to unlock APK installation.", color = LunaColors.ErrorRed, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text("Fix error first and press RUN cleanly to unlock APK build & install.", color = LunaColors.ErrorRed, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
 
+        // Save to File Buttons (Saves straight to Downloads/LunaBuilds/)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(
+                onClick = onSaveApkToFile,
+                enabled = installAllowed && !isBusy,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.weight(1f).height(48.dp)
+            ) {
+                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Save .APK", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            }
+
+            OutlinedButton(
+                onClick = onSaveSourceToDownloads,
+                enabled = !hasErrors,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.weight(1f).height(48.dp)
+            ) {
+                Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Save .${language.extension.uppercase()}", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            }
+        }
+
+        // Keep Build & Install APK Button
         Button(
             onClick = onBuildAndInstall,
-            enabled = installAllowed && buildStage != BuildStage.BUILDING && buildStage != BuildStage.PACKAGING,
+            enabled = installAllowed && !isBusy,
             colors = ButtonDefaults.buttonColors(containerColor = LunaColors.AccentBlue, disabledContainerColor = LunaColors.CardBg),
             modifier = Modifier.fillMaxWidth().height(54.dp),
             shape = RoundedCornerShape(12.dp)

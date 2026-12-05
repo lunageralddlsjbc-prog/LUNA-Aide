@@ -49,6 +49,7 @@ fun LunaAdieApp(vm: LunaViewModel = viewModel()) {
         topBar = {
             IdeTopBar(
                 fileName = vm.fileName,
+                    language = vm.language,
                 language = vm.language,
                 onFileNameClick = { showRenameDialog = true },
                 onSave = { vm.saveCurrentFile() },
@@ -82,6 +83,7 @@ fun LunaAdieApp(vm: LunaViewModel = viewModel()) {
                 BottomTab.CONSOLE -> ConsoleScreen(vm.consoleEntries, vm::clearConsole, vm::jumpToLine)
                 BottomTab.INSTALL -> InstallScreen(
                     fileName = vm.fileName,
+                    language = vm.language,
                     appName = vm.appName,
                     packageId = vm.currentPackageId,
                     logoPreset = vm.logoPreset,
@@ -93,7 +95,9 @@ fun LunaAdieApp(vm: LunaViewModel = viewModel()) {
                     onBumpPackageId = vm::bumpUniquePackageId,
                     onSelectLogoPreset = vm::selectLogoPreset,
                     onPickPhotoLogo = vm::importCustomLogoPhoto,
-                    onBuildAndInstall = vm::buildAndInstall
+                    onBuildAndInstall = vm::buildAndInstall,
+                    onSaveApkToFile = vm::saveApkToFile,
+                    onSaveSourceToDownloads = vm::saveSourceToDownloads
                 )
             }
             vm.statusBanner?.let { msg ->

@@ -53,9 +53,7 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
             return if (idSuffixCounter == 0) base else "${base}_v$idSuffixCounter"
         }
 
-    fun bumpUniquePackageId() {
-        idSuffixCounter++
-    }
+    fun bumpUniquePackageId() { idSuffixCounter++ }
 
     fun currentLogoBitmap(): Bitmap =
         AppBrandingEngine.generateIconBitmap(logoPreset, codeField.text, fileName, customLogoBitmap)
@@ -212,7 +210,6 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
             ctx.startActivity(ApkBuilder.requestInstallPermissionIntent(ctx))
             return
         }
-
         val finalName = AppBrandingEngine.normalizeLunaName(appName)
         appName = finalName
         val packageId = currentPackageId
@@ -236,6 +233,80 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 addLog(LogSeverity.ERROR, outcome.message)
                 statusBanner = outcome.message
+            }
+        }
+    }
+
+    fun saveApkToFile() {
+        val foundErrors = CodeValidator.validate(codeField.text, language)
+        diagnostics = foundErrors
+        if (foundErrors.any { it.isError } || !hasSuccessfulRun) {
+            statusBanner = "Fix error first"
+            addLog(LogSeverity.ERROR, "Save APK blocked: Fix error first and press RUN.")
+            return
+        }
+        val ctx = getApplication<Application>()
+        val finalName = AppBrandingEngine.normalizeLunaName(appName)
+        appName = finalName
+        val packageId = currentPackageId
+        val logo = currentLogoBitmap()
+
+        viewModelScope.launch {
+            val outcome = ApkBuilder.buildApk(
+                context = ctx,
+                fileName = fileName,
+                appLabel = finalName,
+                packageId = packageId,
+                iconBitmap = logo,
+                code = codeField.text,
+                language = language,
+                onStageChange = { buildStage = it },
+                onLog = { addLog(LogSeverity.INFO, it) }
+            )
+            if (outcome.success && outcome.apkFile != null) {
+                runCatching {
+                    val savedMsg = ApkBuilder.saveBytesToDownloads(
+                        context = ctx,
+                        exportName = "${finalName}.apk",
+                        mimeType = "application/vnd.android.package-archive",
+                        bytes = outcome.apkFile.readBytes()
+                    )
+                    addLog(LogSeverity.SUCCESS, savedMsg)
+                    statusBanner = savedMsg
+                }.onFailure {
+                    addLog(LogSeverity.ERROR, "Save failed: ${it.message}")
+                    statusBanner = "Save failed: ${it.message}"
+                }
+            }
+        }
+    }
+
+    fun saveSourceToDownloads() {
+        val foundErrors = CodeValidator.validate(codeField.text, language)
+        diagnostics = foundErrors
+        if (foundErrors.any { it.isError }) {
+            statusBanner = "Fix error first"
+            addLog(LogSeverity.ERROR, "Save blocked: Fix error first.")
+            return
+        }
+        val ctx = getApplication<Application>()
+        val finalName = AppBrandingEngine.normalizeLunaName(appName)
+        val exportName = "${finalName}.${language.extension}"
+        val mime = if (language == IdeLanguage.HTML) "text/html" else "text/plain"
+
+        viewModelScope.launch {
+            runCatching {
+                val savedMsg = ApkBuilder.saveBytesToDownloads(
+                    context = ctx,
+                    exportName = exportName,
+                    mimeType = mime,
+                    bytes = codeField.text.toByteArray(Charsets.UTF_8)
+                )
+                addLog(LogSeverity.SUCCESS, savedMsg)
+                statusBanner = savedMsg
+            }.onFailure {
+                addLog(LogSeverity.ERROR, "Save failed: ${it.message}")
+                statusBanner = "Save failed: ${it.message}"
             }
         }
     }
