@@ -9,7 +9,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -17,6 +17,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.luna.adie.engine.ApkBuilder
 import com.luna.adie.model.BuildStage
 import com.luna.adie.ui.theme.LunaColors
@@ -31,7 +34,19 @@ fun InstallScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val hasInstallPermission = ApkBuilder.canRequestPackageInstalls(context)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasInstallPermission by remember { mutableStateOf(ApkBuilder.canRequestPackageInstalls(context)) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasInstallPermission = ApkBuilder.canRequestPackageInstalls(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val installAllowed = hasSuccessfulRun && !hasErrors
 
     Column(
@@ -84,7 +99,16 @@ fun InstallScreen(
         ) {
             Icon(if (installAllowed) Icons.Rounded.Build else Icons.Rounded.Lock, contentDescription = null, tint = Color.White)
             Spacer(Modifier.width(8.dp))
-            Text(if (installAllowed) "Build & Install APK" else "Fix error first", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Text(
+                text = when {
+                    !installAllowed -> "Fix error first"
+                    !hasInstallPermission -> "Grant Install Permission"
+                    else -> "Build & Install APK"
+                },
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp
+            )
         }
     }
 }

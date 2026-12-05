@@ -31,12 +31,24 @@ object CodeUiInterpreter {
             logs.add("Detected Camera API -> Mounted live viewfinder skeleton.")
         }
 
+        val buttonLabels = extractButtonLabels(code).toMutableList()
+        val viewBtnRegex = Regex("""(?:button|btn)[A-Za-z0-9_]*\.text\s*=\s*"([^"]+)"""", RegexOption.IGNORE_CASE)
+        viewBtnRegex.findAll(code).forEach { buttonLabels.add(it.groupValues[1]) }
+
+        if (buttonLabels.isEmpty() && code.contains("Button", ignoreCase = true)) {
+            buttonLabels.add("Action")
+        }
+        val uniqueButtons = buttonLabels.distinct().take(4)
+
         val textRegex = Regex("""(?:Text\s*\(|setText\s*\(|title\s*=\s*)"([^"]+)"""")
-        val extractedTexts = textRegex.findAll(code).map { it.groupValues[1] }.distinct().toList()
+        val extractedTexts = textRegex.findAll(code)
+            .map { it.groupValues[1] }
+            .distinct()
+            .filter { it != title && it !in uniqueButtons }
+            .toList()
+
         extractedTexts.take(8).forEachIndexed { index, text ->
-            if (text != title) {
-                nodes.add(UiNode.TextBlock(text, isHeading = index == 0))
-            }
+            nodes.add(UiNode.TextBlock(text, isHeading = index == 0))
         }
 
         val inputRegex = Regex("""(?:placeholder|hint|label)\s*=\s*(?:\{\s*Text\s*\(\s*)?"([^"]+)"""")
@@ -49,18 +61,6 @@ object CodeUiInterpreter {
             nodes.add(UiNode.ToggleSwitch("Enable Feature", checked = true))
         }
 
-        val buttonLabels = mutableListOf<String>()
-        val composeBtnRegex = Regex("""Button\s*\([^)]*\)\s*\{[^}]*?Text\s*\(\s*"([^"]+)"""", RegexOption.DOT_MATCHES_ALL)
-        composeBtnRegex.findAll(code).forEach { buttonLabels.add(it.groupValues[1]) }
-
-        val viewBtnRegex = Regex("""(?:button|btn)[A-Za-z0-9_]*\.text\s*=\s*"([^"]+)"""", RegexOption.IGNORE_CASE)
-        viewBtnRegex.findAll(code).forEach { buttonLabels.add(it.groupValues[1]) }
-
-        if (buttonLabels.isEmpty() && code.contains("Button", ignoreCase = true)) {
-            buttonLabels.add("Action")
-        }
-
-        val uniqueButtons = buttonLabels.distinct().take(4)
         if (uniqueButtons.size > 1) {
             nodes.add(UiNode.RowGroup(uniqueButtons.mapIndexed { i, label ->
                 UiNode.ActionButton(label, isPrimary = i == 0)
@@ -100,6 +100,39 @@ object CodeUiInterpreter {
         }
 
         return PreviewResult.NativeUiPreview(appTitle = title, nodes = nodes, logs = logs)
+    }
+
+    private fun extractButtonLabels(code: String): List<String> {
+        val labels = mutableListOf<String>()
+        val btnStartRegex = Regex("""\b(?:Button|OutlinedButton|TextButton)\s*\(""")
+        val textRegex = Regex("""Text\s*\(\s*"([^"]+)"""")
+
+        btnStartRegex.findAll(code).forEach { match ->
+            var i = match.range.last
+            var parenDepth = 1
+            while (i + 1 < code.length && parenDepth > 0) {
+                i++
+                when (code[i]) {
+                    '(' -> parenDepth++
+                    ')' -> parenDepth--
+                }
+            }
+            val bodyStart = code.indexOf('{', startIndex = i)
+            if (bodyStart != -1) {
+                var braceDepth = 1
+                var j = bodyStart
+                while (j + 1 < code.length && braceDepth > 0) {
+                    j++
+                    when (code[j]) {
+                        '{' -> braceDepth++
+                        '}' -> braceDepth--
+                    }
+                }
+                val body = code.substring(bodyStart, (j + 1).coerceAtMost(code.length))
+                textRegex.find(body)?.let { labels.add(it.groupValues[1]) }
+            }
+        }
+        return labels
     }
 
     private fun extractAppTitle(code: String): String {
