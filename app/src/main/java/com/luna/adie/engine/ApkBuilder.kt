@@ -133,10 +133,12 @@ object ApkBuilder {
                                             oldLabel = "LunaAppPlaceholder",
                                             newLabel = appLabel
                                         )
-                                    } else if (name.startsWith("res/") && name.endsWith(".png")) {
-                                        data = pngBytes
-                                    } else if (name.startsWith("res/") && name.endsWith(".webp")) {
-                                        data = webpBytes
+                                    } else if ((name.startsWith("res/mipmap") || name.startsWith("res/drawable")) &&
+                                        name.contains("ic_launcher") &&
+                                        !name.endsWith(".9.png")
+                                    ) {
+                                        if (name.endsWith(".png")) data = pngBytes
+                                        else if (name.endsWith(".webp")) data = webpBytes
                                     }
 
                                     if (name == "resources.arsc" || name.endsWith(".so")) {
