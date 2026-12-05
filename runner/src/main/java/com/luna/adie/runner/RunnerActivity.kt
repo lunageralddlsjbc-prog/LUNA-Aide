@@ -1,12 +1,21 @@
 package com.luna.adie.runner
 
+import android.Manifest
 import android.annotation.SuppressLint
-import android.app.Activity
+import android.app.*
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.net.Uri
-import android.os.Bundle
+import android.os.*
+import android.provider.MediaStore
+import android.speech.RecognizerIntent
+import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
@@ -15,12 +24,15 @@ import android.widget.*
 import dev.ffmpegkit.llama.Llama
 import dev.ffmpegkit.llama.LlamaConfig
 import kotlinx.coroutines.*
+import org.json.JSONArray
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.StringReader
+import java.util.Locale
 import java.util.Properties
 
 private interface GgufSession {
@@ -34,9 +46,14 @@ class RunnerActivity : Activity() {
     private var activeSession: GgufSession? = null
     private var webViewRef: WebView? = null
     private var isModelReady = false
+    private var pendingNotif: Pair<String, String>? = null
 
     companion object {
         private const val REQ_PICK_GGUF = 9001
+        private const val REQ_TAKE_PHOTO = 9002
+        private const val REQ_VOICE = 9003
+        private const val REQ_CAM_PERM = 9004
+        private const val REQ_NOTIF_PERM = 9005
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -58,6 +75,7 @@ class RunnerActivity : Activity() {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     addJavascriptInterface(GgufJsBridge(), "LunaGGUF")
+                    addJavascriptInterface(DeviceJsBridge(), "LunaDevice")
                     loadDataWithBaseURL("http://127.0.0.1:8080/", code, "text/html", "UTF-8", null)
                 }
                 webViewRef = webView
@@ -75,18 +93,51 @@ class RunnerActivity : Activity() {
 
     private fun autoLoadSavedModel() {
         val saved = File(filesDir, "models/active_model.gguf")
-        if (saved.exists() && saved.length() > 10_000_000L) {
-            loadModelFile(saved)
-        }
+        if (saved.exists() && saved.length() > 10_000_000L) loadModelFile(saved)
     }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_PICK_GGUF && resultCode == RESULT_OK) {
-            val uri = data?.data ?: return
-            importModelFromUri(uri)
+        if (resultCode != RESULT_OK) return
+        when (requestCode) {
+            REQ_PICK_GGUF -> data?.data?.let { importModelFromUri(it) }
+            REQ_TAKE_PHOTO -> {
+                @Suppress("DEPRECATION")
+                val bmp = data?.extras?.get("data") as? Bitmap ?: return
+                val baos = ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.JPEG, 85, baos)
+                val url = "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                notifyJs("window.onCameraPhoto && window.onCameraPhoto(${JSONObject.quote(url)})")
+            }
+            REQ_VOICE -> {
+                val spoken = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
+                if (spoken.isNotEmpty()) notifyJs("window.onVoiceResult && window.onVoiceResult(${JSONObject.quote(spoken)})")
+            }
         }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+        if (requestCode == REQ_CAM_PERM && granted) {
+            startActivityForResult(Intent(MediaStore.ACTION_IMAGE_CAPTURE), REQ_TAKE_PHOTO)
+        } else if (requestCode == REQ_NOTIF_PERM && granted) {
+            pendingNotif?.let { showRealNotification(it.first, it.second) }
+            pendingNotif = null
+        }
+    }
+
+    private fun showRealNotification(title: String, msg: String) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.createNotificationChannel(NotificationChannel("luna_alerts", "Luna Alerts", NotificationManager.IMPORTANCE_HIGH))
+        val n = Notification.Builder(this, "luna_alerts")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(title)
+            .setContentText(msg)
+            .setAutoCancel(true)
+            .build()
+        nm.notify(System.currentTimeMillis().toInt(), n)
     }
 
     private fun importModelFromUri(uri: Uri) {
@@ -96,17 +147,13 @@ class RunnerActivity : Activity() {
                 val modelsDir = File(filesDir, "models").apply { mkdirs() }
                 val dest = File(modelsDir, "active_model.gguf")
                 val totalSize = contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: -1L
-                var copied = 0L
-                var lastPct = -1
-
+                var copied = 0L; var lastPct = -1
                 contentResolver.openInputStream(uri)?.use { input ->
                     FileOutputStream(dest).use { output ->
                         val buf = ByteArray(64 * 1024)
                         while (true) {
-                            val read = input.read(buf)
-                            if (read <= 0) break
-                            output.write(buf, 0, read)
-                            copied += read
+                            val r = input.read(buf); if (r <= 0) break
+                            output.write(buf, 0, r); copied += r
                             if (totalSize > 0) {
                                 val pct = ((copied * 100) / totalSize).toInt().coerceIn(0, 100)
                                 if (pct != lastPct && pct % 5 == 0) {
@@ -116,8 +163,7 @@ class RunnerActivity : Activity() {
                             }
                         }
                     }
-                } ?: throw IllegalStateException("Cannot open selected file")
-
+                } ?: throw IllegalStateException("Cannot open file")
                 loadModelFile(dest)
             } catch (e: Exception) {
                 notifyJs("window.onModelStatus && window.onModelStatus(${JSONObject.quote("Import failed: ${e.message}")}, false)")
@@ -129,17 +175,11 @@ class RunnerActivity : Activity() {
         notifyJs("window.onModelStatus && window.onModelStatus('Loading Qwen GGUF into RAM...', false)")
         scope.launch(Dispatchers.IO) {
             try {
-                activeSession?.close()
-                isModelReady = false
-                val model = Llama.loadModel(
-                    modelPath = file.absolutePath,
-                    config = LlamaConfig(contextSize = 1024, threads = 4)
-                )
+                activeSession?.close(); isModelReady = false
+                val model = Llama.loadModel(modelPath = file.absolutePath, config = LlamaConfig(contextSize = 1024, threads = 4))
                 activeSession = object : GgufSession {
-                    override suspend fun complete(prompt: String, systemPrompt: String): String {
-                        val res = Llama.complete(model, prompt = prompt, systemPrompt = systemPrompt, maxTokens = 256)
-                        return res.text
-                    }
+                    override suspend fun complete(prompt: String, systemPrompt: String): String =
+                        Llama.complete(model, prompt = prompt, systemPrompt = systemPrompt, maxTokens = 256).text
                     override suspend fun close() { Llama.releaseModel(model) }
                 }
                 isModelReady = true
@@ -158,40 +198,102 @@ class RunnerActivity : Activity() {
     inner class GgufJsBridge {
         @JavascriptInterface fun isAvailable(): Boolean = true
         @JavascriptInterface fun isModelLoaded(): Boolean = isModelReady
-
-        @JavascriptInterface
-        fun pickModel() {
+        @JavascriptInterface fun pickModel() {
             runOnUiThread {
-                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "*/*"
-                }
-                startActivityForResult(intent, REQ_PICK_GGUF)
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+                }, REQ_PICK_GGUF)
             }
         }
-
-        @JavascriptInterface
-        fun ask(prompt: String, systemPrompt: String) {
-            val session = activeSession
-            if (session == null || !isModelReady) {
-                notifyJs("window.onNativeAiError && window.onNativeAiError('Tap Import .gguf Model File first.')")
-                return
-            }
+        @JavascriptInterface fun ask(prompt: String, systemPrompt: String) {
+            val session = activeSession ?: return notifyJs("window.onNativeAiError && window.onNativeAiError('Import .gguf Model first.')")
+            if (!isModelReady) return notifyJs("window.onNativeAiError && window.onNativeAiError('Model loading...')")
             scope.launch(Dispatchers.IO) {
                 try {
                     val reply = session.complete(prompt, systemPrompt)
                     notifyJs("window.onNativeAiReply && window.onNativeAiReply(${JSONObject.quote(reply)})")
                 } catch (e: Exception) {
-                    notifyJs("window.onNativeAiError && window.onNativeAiError(${JSONObject.quote(e.message ?: "Inference error")})")
+                    notifyJs("window.onNativeAiError && window.onNativeAiError(${JSONObject.quote(e.message ?: "Error")})")
                 }
             }
         }
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        scope.cancel()
+    inner class DeviceJsBridge {
+        @JavascriptInterface fun takePhoto() {
+            runOnUiThread {
+                if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                    startActivityForResult(Intent(MediaStore.ACTION_IMAGE_CAPTURE), REQ_TAKE_PHOTO)
+                } else {
+                    requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAM_PERM)
+                }
+            }
+        }
+        @JavascriptInterface fun setFlash(on: Boolean): Boolean = try {
+            val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val id = cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }
+            if (id != null) { cm.setTorchMode(id, on); true } else false
+        } catch (_: Exception) { false }
+        @JavascriptInterface fun startVoice() {
+            runOnUiThread {
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+                }
+                runCatching { startActivityForResult(intent, REQ_VOICE) }
+            }
+        }
+        @JavascriptInterface fun vibrate(ms: Long) {
+            val dur = ms.coerceIn(20L, 1000L)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+                    .vibrate(VibrationEffect.createOneShot(dur, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                (getSystemService(Context.VIBRATOR_SERVICE) as Vibrator)
+                    .vibrate(VibrationEffect.createOneShot(dur, VibrationEffect.DEFAULT_AMPLITUDE))
+            }
+        }
+        @JavascriptInterface fun notify(title: String, msg: String) {
+            runOnUiThread {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    pendingNotif = title to msg
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF_PERM)
+                } else {
+                    showRealNotification(title, msg)
+                }
+            }
+        }
+        @JavascriptInterface fun saveFile(name: String, body: String): String {
+            val dir = File(filesDir, "luna_storage").apply { mkdirs() }
+            val safe = File(name).name.ifEmpty { "note.txt" }
+            File(dir, safe).writeText(body)
+            return safe
+        }
+        @JavascriptInterface fun readFile(name: String): String {
+            val f = File(File(filesDir, "luna_storage"), File(name).name)
+            return if (f.exists()) f.readText() else ""
+        }
+        @JavascriptInterface fun listFiles(): String {
+            val dir = File(filesDir, "luna_storage").apply { mkdirs() }
+            return JSONArray().apply { dir.listFiles()?.forEach { put(it.name) } }.toString()
+        }
+        @JavascriptInterface fun deviceInfo(): String {
+            val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val mem = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+            return JSONObject().apply {
+                put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
+                put("android", Build.VERSION.RELEASE)
+                put("battery", bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
+                put("freeRamMb", mem.availMem / (1024 * 1024))
+                put("totalRamMb", mem.totalMem / (1024 * 1024))
+            }.toString()
+        }
     }
+
+    override fun onDestroy() { super.onDestroy(); scope.cancel() }
 
     private fun buildNativeCodeUi(fileName: String, code: String): View {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#1E1E1E")) }
