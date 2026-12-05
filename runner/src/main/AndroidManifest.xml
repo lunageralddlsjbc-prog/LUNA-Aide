@@ -7,12 +7,13 @@
     <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
-        android:label="Luna App"
+        android:label="LunaAppPlaceholder"
+        android:icon="@mipmap/ic_launcher"
         android:extractNativeLibs="true"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity
-            android:name=".RunnerActivity"
+            android:name="com.luna.adie.runner.RunnerActivity"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

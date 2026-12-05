@@ -1,18 +1,26 @@
 package com.luna.adie.ui.components
 
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Build
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Error
-import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -21,21 +29,32 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.luna.adie.engine.ApkBuilder
+import com.luna.adie.model.AppLogoPreset
 import com.luna.adie.model.BuildStage
 import com.luna.adie.ui.theme.LunaColors
 
 @Composable
 fun InstallScreen(
     fileName: String,
+    appName: String,
+    logoPreset: AppLogoPreset,
+    logoBitmap: Bitmap,
     hasErrors: Boolean,
     hasSuccessfulRun: Boolean,
     buildStage: BuildStage,
+    onAppNameChange: (String) -> Unit,
+    onSelectLogoPreset: (AppLogoPreset) -> Unit,
+    onPickPhotoLogo: (Uri) -> Unit,
     onBuildAndInstall: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var hasInstallPermission by remember { mutableStateOf(ApkBuilder.canRequestPackageInstalls(context)) }
+
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onPickPhotoLogo(uri)
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -50,19 +69,77 @@ fun InstallScreen(
     val installAllowed = hasSuccessfulRun && !hasErrors
 
     Column(
-        modifier = modifier.fillMaxSize().background(LunaColors.EditorBg).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        modifier = modifier
+            .fillMaxSize()
+            .background(LunaColors.EditorBg)
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Build & Install APK", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
 
-        Card(colors = CardDefaults.cardColors(containerColor = LunaColors.CardBg), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+        // App Name + Live Custom Logo Preview Card
+        Card(
+            colors = CardDefaults.cardColors(containerColor = LunaColors.CardBg),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Image(
+                        bitmap = logoBitmap.asImageBitmap(),
+                        contentDescription = "App Logo",
+                        modifier = Modifier
+                            .size(68.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .border(1.dp, LunaColors.Border, RoundedCornerShape(16.dp))
+                    )
+                    OutlinedTextField(
+                        value = appName,
+                        onValueChange = onAppNameChange,
+                        label = { Text("App Name (starts with Luna)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Text("App Logo Style", color = LunaColors.TextMuted, fontSize = 11.sp)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AppLogoPreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = logoPreset == preset,
+                            onClick = {
+                                if (preset == AppLogoPreset.PHOTO) {
+                                    photoPicker.launch(arrayOf("image/*"))
+                                } else {
+                                    onSelectLogoPreset(preset)
+                                }
+                            },
+                            label = {
+                                Text(
+                                    if (preset == AppLogoPreset.PHOTO) "Pick Photo" else preset.label,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Pre-flight Checks Card
+        Card(colors = CardDefaults.cardColors(containerColor = LunaColors.CardBg), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 CheckRow(ok = !hasErrors, label = if (hasErrors) "Fix error first" else "0 syntax errors ($fileName)")
                 CheckRow(ok = hasSuccessfulRun, label = if (hasSuccessfulRun) "RUN verified" else "Press RUN before installing")
                 CheckRow(ok = hasInstallPermission, label = if (hasInstallPermission) "Install permission granted" else "Need REQUEST_INSTALL_PACKAGES")
             }
         }
 
+        // Build Status Card
         Card(colors = CardDefaults.cardColors(containerColor = LunaColors.PanelBg), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp)) {
                 Text("Build Status", color = LunaColors.TextMuted, fontSize = 12.sp)
@@ -74,7 +151,7 @@ fun InstallScreen(
                         BuildStage.FAILED -> LunaColors.ErrorRed
                         else -> Color.White
                     },
-                    fontSize = 16.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold
                 )
                 if (buildStage == BuildStage.BUILDING || buildStage == BuildStage.PACKAGING) {
@@ -87,8 +164,6 @@ fun InstallScreen(
         if (!installAllowed) {
             Text("Fix error first and press RUN cleanly to unlock APK installation.", color = LunaColors.ErrorRed, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
-
-        Spacer(Modifier.weight(1f))
 
         Button(
             onClick = onBuildAndInstall,
@@ -103,7 +178,7 @@ fun InstallScreen(
                 text = when {
                     !installAllowed -> "Fix error first"
                     !hasInstallPermission -> "Grant Install Permission"
-                    else -> "Build & Install APK"
+                    else -> "Build & Install $appName"
                 },
                 color = Color.White,
                 fontWeight = FontWeight.Bold,

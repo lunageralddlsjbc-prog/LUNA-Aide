@@ -2,6 +2,7 @@ package com.luna.adie.engine
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -11,6 +12,7 @@ import com.luna.adie.model.BuildStage
 import com.luna.adie.model.IdeLanguage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
@@ -49,7 +51,10 @@ object ApkBuilder {
 
     suspend fun buildApk(
         context: Context,
-        appName: String,
+        fileName: String,
+        appLabel: String,
+        packageId: String,
+        iconBitmap: Bitmap,
         code: String,
         language: IdeLanguage,
         onStageChange: (BuildStage) -> Unit,
@@ -57,14 +62,23 @@ object ApkBuilder {
     ): BuildOutcome = withContext(Dispatchers.IO) {
         try {
             onStageChange(BuildStage.BUILDING)
-            onLog("Building '$appName' (${language.label})...")
+            onLog("Building '$appLabel' ($packageId)...")
 
             val buildDir = File(context.filesDir, "builds").apply { mkdirs() }
             val unsignedApk = File(buildDir, "unsigned.apk")
-            val signedApk = File(buildDir, "${appName.substringBeforeLast('.')}.apk")
+            val signedApk = File(buildDir, "${appLabel.replace(Regex("[^A-Za-z0-9_-]"), "")}.apk")
+
+            val pngBytes = ByteArrayOutputStream().apply {
+                iconBitmap.compress(Bitmap.CompressFormat.PNG, 100, this)
+            }.toByteArray()
+
+            @Suppress("DEPRECATION")
+            val webpBytes = ByteArrayOutputStream().apply {
+                iconBitmap.compress(Bitmap.CompressFormat.WEBP, 95, this)
+            }.toByteArray()
 
             onStageChange(BuildStage.PACKAGING)
-            onLog("Packaging Luna App APK...")
+            onLog("Applying custom logo & '$appLabel' manifest...")
 
             CountingOutputStream(FileOutputStream(unsignedApk)).use { countingOut ->
                 ZipOutputStream(countingOut).use { zos ->
@@ -77,7 +91,22 @@ object ApkBuilder {
                                     name == "assets/luna_code.txt" ||
                                     name == "assets/luna_meta.properties"
                                 if (!skip && !entry.isDirectory) {
-                                    val data = zis.readBytes()
+                                    var data = zis.readBytes()
+
+                                    if (name == "AndroidManifest.xml") {
+                                        data = AxmlPatcher.patchStrings(
+                                            data,
+                                            mapOf(
+                                                "LunaAppPlaceholder" to appLabel,
+                                                "com.luna.adie.runner" to packageId
+                                            )
+                                        )
+                                    } else if (name.startsWith("res/") && name.endsWith(".png")) {
+                                        data = pngBytes
+                                    } else if (name.startsWith("res/") && name.endsWith(".webp")) {
+                                        data = webpBytes
+                                    }
+
                                     if (name == "resources.arsc" || name.endsWith(".so")) {
                                         zos.flush()
                                         val align = if (name.endsWith(".so")) 16384 else 4
@@ -112,7 +141,7 @@ object ApkBuilder {
                     zos.closeEntry()
 
                     zos.putNextEntry(ZipEntry("assets/luna_meta.properties"))
-                    zos.write("language=${language.name}\nfileName=$appName\n".toByteArray(Charsets.UTF_8))
+                    zos.write("language=${language.name}\nfileName=$fileName\nappName=$appLabel\n".toByteArray(Charsets.UTF_8))
                     zos.closeEntry()
                 }
             }
@@ -140,7 +169,7 @@ object ApkBuilder {
             onStageChange(BuildStage.BUILD_SUCCESS)
             onLog("Build Success -> ${signedApk.name} (${signedApk.length()} bytes)")
             onStageChange(BuildStage.READY_TO_INSTALL)
-            BuildOutcome(true, signedApk, "Signed APK built and ready to install!")
+            BuildOutcome(true, signedApk, "$appLabel built and ready to install!")
         } catch (e: Exception) {
             onStageChange(BuildStage.FAILED)
             BuildOutcome(false, null, "Build error: ${e.message}")

@@ -16,9 +16,18 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Prepare Runner Base APK & Signing Key
+      - name: Generate Starter Launcher Icon PNG & Keystore
         run: |
-          mkdir -p app/src/main/assets
+          mkdir -p runner/src/main/res/mipmap-xxxhdpi app/src/main/assets
+          python3 - << 'PYEOF'
+          import zlib, struct
+          def make_png(w, h):
+              raw = b''.join(b'\x00' + b'\x00\x7a\xcc\xff' * w for _ in range(h))
+              def chunk(tag, data):
+                  return struct.pack('!I', len(data)) + tag + data + struct.pack('!I', zlib.crc32(tag + data) & 0xffffffff)
+              return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('!IIBBBBB', w, h, 8, 6, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b'')
+          open('runner/src/main/res/mipmap-xxxhdpi/ic_launcher.png', 'wb').write(make_png(48, 48))
+          PYEOF
           rm -f app/src/main/assets/luna-debug.p12
           keytool -genkeypair -v \
             -keystore app/src/main/assets/luna-debug.p12 \

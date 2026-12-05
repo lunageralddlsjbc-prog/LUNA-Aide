@@ -51,6 +51,15 @@ enum class BuildStage(val label: String) {
     FAILED("Build Failed")
 }
 
+enum class AppLogoPreset(val label: String) {
+    AUTO("Auto"),
+    AI("AI"),
+    MAP("Map"),
+    CAMERA("Camera"),
+    DEFAULT("Luna"),
+    PHOTO("Photo")
+}
+
 sealed class PreviewResult {
     data object Empty : PreviewResult()
     data class HtmlPreview(val html: String) : PreviewResult()

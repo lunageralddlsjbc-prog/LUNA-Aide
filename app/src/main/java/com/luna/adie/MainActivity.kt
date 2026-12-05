@@ -80,7 +80,19 @@ fun LunaAdieApp(vm: LunaViewModel = viewModel()) {
                 BottomTab.EDITOR -> CodeEditorScreen(vm.codeField, vm.language, vm.diagnostics, vm::updateCode, vm::jumpToLine)
                 BottomTab.PREVIEW -> PreviewScreen(vm.previewResult, vm::runCode, vm::addLog)
                 BottomTab.CONSOLE -> ConsoleScreen(vm.consoleEntries, vm::clearConsole, vm::jumpToLine)
-                BottomTab.INSTALL -> InstallScreen(vm.fileName, vm.hasErrors, vm.hasSuccessfulRun, vm.buildStage, vm::buildAndInstall)
+                BottomTab.INSTALL -> InstallScreen(
+                    fileName = vm.fileName,
+                    appName = vm.appName,
+                    logoPreset = vm.logoPreset,
+                    logoBitmap = vm.currentLogoBitmap(),
+                    hasErrors = vm.hasErrors,
+                    hasSuccessfulRun = vm.hasSuccessfulRun,
+                    buildStage = vm.buildStage,
+                    onAppNameChange = vm::updateAppName,
+                    onSelectLogoPreset = vm::selectLogoPreset,
+                    onPickPhotoLogo = vm::importCustomLogoPhoto,
+                    onBuildAndInstall = vm::buildAndInstall
+                )
             }
             vm.statusBanner?.let { msg ->
                 Surface(

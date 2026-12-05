@@ -1,6 +1,9 @@
 package com.luna.adie.viewmodel
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -9,6 +12,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.luna.adie.engine.ApkBuilder
+import com.luna.adie.engine.AppBrandingEngine
 import com.luna.adie.engine.CodeUiInterpreter
 import com.luna.adie.engine.CodeValidator
 import com.luna.adie.model.*
@@ -31,11 +35,48 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
     var buildStage by mutableStateOf(BuildStage.IDLE); private set
     var statusBanner by mutableStateOf<String?>(null); private set
 
+    var appName by mutableStateOf("LunaCam"); private set
+    var logoPreset by mutableStateOf(AppLogoPreset.AUTO); private set
+    var customLogoBitmap by mutableStateOf<Bitmap?>(null); private set
+
     private val projectsDir = File(application.filesDir, "projects").apply { mkdirs() }
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
     val hasErrors: Boolean get() = diagnostics.any { it.isError }
     val canInstall: Boolean get() = hasSuccessfulRun && !hasErrors
+
+    fun currentLogoBitmap(): Bitmap =
+        AppBrandingEngine.generateIconBitmap(logoPreset, codeField.text, fileName, customLogoBitmap)
+
+    fun updateAppName(name: String) {
+        appName = name
+    }
+
+    fun selectLogoPreset(preset: AppLogoPreset) {
+        logoPreset = preset
+        if (preset != AppLogoPreset.PHOTO) {
+            appName = AppBrandingEngine.suggestAppName(preset, codeField.text, fileName)
+        }
+    }
+
+    fun importCustomLogoPhoto(uri: Uri) {
+        val ctx = getApplication<Application>()
+        runCatching {
+            ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+        }.onSuccess { bmp ->
+            if (bmp != null) {
+                customLogoBitmap = bmp
+                logoPreset = AppLogoPreset.PHOTO
+                addLog(LogSeverity.SUCCESS, "Custom photo logo loaded.")
+            }
+        }
+    }
+
+    private fun refreshAutoBranding() {
+        if (logoPreset != AppLogoPreset.PHOTO) {
+            appName = AppBrandingEngine.suggestAppName(logoPreset, codeField.text, fileName)
+        }
+    }
 
     fun updateCode(newValue: TextFieldValue) {
         val changed = newValue.text != codeField.text
@@ -62,6 +103,7 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
         fileName = clean
         language = IdeLanguage.fromFileName(clean)
         diagnostics = CodeValidator.validate(codeField.text, language)
+        refreshAutoBranding()
     }
 
     fun pasteFromAi(rawClipboard: String) {
@@ -91,8 +133,9 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
         diagnostics = CodeValidator.validate(cleanCode, detected)
         hasSuccessfulRun = false
         buildStage = BuildStage.IDLE
-        addLog(LogSeverity.INFO, "Pasted ${cleanCode.lines().size} lines (${detected.label}).")
-        statusBanner = "Pasted & detected ${detected.label}"
+        refreshAutoBranding()
+        addLog(LogSeverity.INFO, "Pasted ${cleanCode.lines().size} lines (${detected.label}) -> $appName.")
+        statusBanner = "Pasted ${detected.label} • App: $appName"
     }
 
     fun clearCode() {
@@ -132,7 +175,8 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
         val result = CodeUiInterpreter.interpret(codeField.text, language)
         previewResult = result
         hasSuccessfulRun = true
-        addLog(LogSeverity.SUCCESS, "RUN succeeded ($fileName) with 0 errors.")
+        refreshAutoBranding()
+        addLog(LogSeverity.SUCCESS, "RUN succeeded ($fileName -> $appName) with 0 errors.")
         if (result is PreviewResult.NativeUiPreview) {
             result.logs.forEach { addLog(LogSeverity.INFO, it) }
         }
@@ -153,10 +197,19 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
             ctx.startActivity(ApkBuilder.requestInstallPermissionIntent(ctx))
             return
         }
+
+        val finalName = AppBrandingEngine.normalizeLunaName(appName)
+        appName = finalName
+        val packageId = AppBrandingEngine.toPackageId(finalName)
+        val logo = currentLogoBitmap()
+
         viewModelScope.launch {
             val outcome = ApkBuilder.buildApk(
                 context = ctx,
-                appName = fileName,
+                fileName = fileName,
+                appLabel = finalName,
+                packageId = packageId,
+                iconBitmap = logo,
                 code = codeField.text,
                 language = language,
                 onStageChange = { buildStage = it },
