@@ -35,17 +35,26 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
     var hasSuccessfulRun by mutableStateOf(false); private set
     var buildStage by mutableStateOf(BuildStage.IDLE); private set
     var statusBanner by mutableStateOf<String?>(null); private set
+    var canUndo by mutableStateOf(false); private set
+    var savedFiles by mutableStateOf<List<String>>(emptyList()); private set
 
     var appName by mutableStateOf("LunaCam"); private set
     var logoPreset by mutableStateOf(AppLogoPreset.AUTO); private set
     var customLogoBitmap by mutableStateOf<Bitmap?>(null); private set
     private var idSuffixCounter by mutableIntStateOf(0)
+    private var userEditedAppName = false
 
+    private val undoHistory = ArrayDeque<TextFieldValue>()
     private val projectsDir = File(application.filesDir, "projects").apply { mkdirs() }
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
+    init {
+        refreshSavedFiles()
+    }
+
+    val isCodeEmpty: Boolean get() = codeField.text.isBlank()
     val hasErrors: Boolean get() = diagnostics.any { it.isError }
-    val canInstall: Boolean get() = hasSuccessfulRun && !hasErrors
+    val canInstall: Boolean get() = hasSuccessfulRun && !hasErrors && !isCodeEmpty
 
     val currentPackageId: String
         get() {
@@ -60,12 +69,14 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateAppName(name: String) {
         appName = name
+        userEditedAppName = true
         idSuffixCounter = 0
     }
 
     fun selectLogoPreset(preset: AppLogoPreset) {
         logoPreset = preset
         if (preset != AppLogoPreset.PHOTO) {
+            userEditedAppName = false
             appName = AppBrandingEngine.suggestAppName(preset, codeField.text, fileName)
             idSuffixCounter = 0
         }
@@ -85,20 +96,41 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun refreshAutoBranding() {
-        if (logoPreset != AppLogoPreset.PHOTO) {
+        if (!userEditedAppName && logoPreset != AppLogoPreset.PHOTO) {
             appName = AppBrandingEngine.suggestAppName(logoPreset, codeField.text, fileName)
             idSuffixCounter = 0
         }
     }
 
+    private fun pushUndoSnapshot(snapshot: TextFieldValue) {
+        if (undoHistory.lastOrNull()?.text == snapshot.text) return
+        if (undoHistory.size >= 40) undoHistory.removeFirst()
+        undoHistory.addLast(snapshot)
+        canUndo = undoHistory.isNotEmpty()
+    }
+
+    fun undo() {
+        if (undoHistory.isEmpty()) return
+        val previous = undoHistory.removeLast()
+        canUndo = undoHistory.isNotEmpty()
+        codeField = previous
+        hasSuccessfulRun = false
+        buildStage = BuildStage.IDLE
+        diagnostics = CodeValidator.validate(previous.text, language)
+        statusBanner = "Undid last change"
+    }
+
     fun updateCode(newValue: TextFieldValue) {
         val changed = newValue.text != codeField.text
-        codeField = newValue
         if (changed) {
+            pushUndoSnapshot(codeField)
+            codeField = newValue
             hasSuccessfulRun = false
             buildStage = BuildStage.IDLE
             statusBanner = null
             diagnostics = CodeValidator.validate(newValue.text, language)
+        } else {
+            codeField = newValue
         }
     }
 
@@ -141,6 +173,7 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
             cleanCode.contains("public class ") || cleanCode.contains("System.out.println") -> IdeLanguage.JAVA
             else -> language
         }
+        pushUndoSnapshot(codeField)
         changeLanguage(detected)
         codeField = TextFieldValue(cleanCode, TextRange(0))
         diagnostics = CodeValidator.validate(cleanCode, detected)
@@ -152,19 +185,61 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearCode() {
+        if (codeField.text.isNotEmpty()) {
+            pushUndoSnapshot(codeField)
+        }
         codeField = TextFieldValue("")
         diagnostics = emptyList()
         hasSuccessfulRun = false
         previewResult = PreviewResult.Empty
         buildStage = BuildStage.IDLE
-        statusBanner = "Editor cleared"
+        statusBanner = "Editor cleared (tap Undo to restore)"
+    }
+
+    fun refreshSavedFiles() {
+        savedFiles = projectsDir.listFiles()
+            ?.filter { it.isFile }
+            ?.sortedByDescending { it.lastModified() }
+            ?.map { it.name }
+            ?: emptyList()
     }
 
     fun saveCurrentFile() {
         val file = File(projectsDir, fileName)
         file.writeText(codeField.text)
+        refreshSavedFiles()
         addLog(LogSeverity.SUCCESS, "Saved $fileName (${file.length()} bytes)")
         statusBanner = "Saved $fileName"
+    }
+
+    fun openSavedFile(name: String) {
+        val file = File(projectsDir, name)
+        if (!file.exists()) {
+            statusBanner = "File not found: $name"
+            return
+        }
+        val text = file.readText()
+        pushUndoSnapshot(codeField)
+        fileName = name
+        language = IdeLanguage.fromFileName(name)
+        codeField = TextFieldValue(text, TextRange(0))
+        diagnostics = CodeValidator.validate(text, language)
+        hasSuccessfulRun = false
+        previewResult = PreviewResult.Empty
+        buildStage = BuildStage.IDLE
+        userEditedAppName = false
+        refreshAutoBranding()
+        activeTab = BottomTab.EDITOR
+        addLog(LogSeverity.INFO, "Opened $name (${text.lines().size} lines)")
+        statusBanner = "Opened $name"
+    }
+
+    fun deleteSavedFile(name: String) {
+        val file = File(projectsDir, name)
+        if (file.exists() && file.delete()) {
+            refreshSavedFiles()
+            statusBanner = "Deleted $name"
+        }
     }
 
     fun jumpToLine(lineNumber: Int) {
@@ -177,6 +252,13 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun runCode() {
+        if (codeField.text.isBlank()) {
+            hasSuccessfulRun = false
+            previewResult = PreviewResult.Empty
+            addLog(LogSeverity.WARNING, "Editor is empty. Write or paste code before running.")
+            statusBanner = "Editor is empty"
+            return
+        }
         val foundErrors = CodeValidator.validate(codeField.text, language)
         diagnostics = foundErrors
         if (foundErrors.any { it.isError }) {
@@ -197,6 +279,10 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun buildAndInstall() {
+        if (isCodeEmpty) {
+            statusBanner = "Write or paste code first"
+            return
+        }
         val foundErrors = CodeValidator.validate(codeField.text, language)
         diagnostics = foundErrors
         if (foundErrors.any { it.isError } || !hasSuccessfulRun) {
@@ -238,6 +324,10 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveApkToFile() {
+        if (isCodeEmpty) {
+            statusBanner = "Write or paste code first"
+            return
+        }
         val foundErrors = CodeValidator.validate(codeField.text, language)
         diagnostics = foundErrors
         if (foundErrors.any { it.isError } || !hasSuccessfulRun) {
@@ -282,6 +372,10 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveSourceToDownloads() {
+        if (isCodeEmpty) {
+            statusBanner = "Write or paste code first"
+            return
+        }
         val foundErrors = CodeValidator.validate(codeField.text, language)
         diagnostics = foundErrors
         if (foundErrors.any { it.isError }) {

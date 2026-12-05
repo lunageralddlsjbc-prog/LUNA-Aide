@@ -24,30 +24,22 @@ object AppBrandingEngine {
     }
 
     fun suggestAppName(preset: AppLogoPreset, code: String, fileName: String): String {
+        val base = fileName.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9]"), "")
+        if (base.isNotEmpty() && !base.equals("MainActivity", true) && !base.equals("Untitled", true)) {
+            return base.replaceFirstChar { it.uppercase() }
+        }
         val resolved = if (preset == AppLogoPreset.AUTO) detectCategory(code, fileName) else preset
         return when (resolved) {
             AppLogoPreset.CAMERA -> "LunaCam"
             AppLogoPreset.MAP -> "LunaMap"
             AppLogoPreset.AI -> "LunaAi"
-            AppLogoPreset.DEFAULT, AppLogoPreset.AUTO, AppLogoPreset.PHOTO -> {
-                val base = fileName.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9]"), "")
-                when {
-                    base.isEmpty() || base.equals("MainActivity", true) || base.equals("Untitled", true) -> "LunaApp"
-                    base.startsWith("Luna", ignoreCase = true) -> "Luna" + base.drop(4)
-                    else -> "Luna${base.replaceFirstChar { it.uppercase() }}"
-                }
-            }
+            else -> "LunaApp"
         }
     }
 
     fun normalizeLunaName(raw: String): String {
         val clean = raw.trim()
-        if (clean.isEmpty()) return "LunaApp"
-        return if (clean.startsWith("Luna", ignoreCase = true)) {
-            "Luna" + clean.drop(4)
-        } else {
-            "Luna${clean.replaceFirstChar { it.uppercase() }}"
-        }
+        return clean.ifEmpty { "LunaApp" }
     }
 
     fun toPackageId(appName: String): String {
@@ -85,7 +77,6 @@ object AppBrandingEngine {
             }
         }
 
-        // Subtle inner glass highlight border
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 6f
         paint.shader = null
@@ -110,20 +101,17 @@ object AppBrandingEngine {
         canvas.drawRect(0f, 0f, s, s, paint)
         paint.shader = null
 
-        // Camera body top bump + rounded chassis
         paint.color = Color.parseColor("#2B3444")
         canvas.drawRoundRect(RectF(s * 0.34f, s * 0.21f, s * 0.66f, s * 0.34f), 22f, 22f, paint)
         paint.shader = LinearGradient(0f, s * 0.26f, 0f, s * 0.78f, Color.parseColor("#3B4659"), Color.parseColor("#1D2430"), Shader.TileMode.CLAMP)
         canvas.drawRoundRect(RectF(s * 0.13f, s * 0.27f, s * 0.87f, s * 0.78f), 46f, 46f, paint)
         paint.shader = null
 
-        // Flash dot & red shutter accent
         paint.color = Color.parseColor("#FFD166")
         canvas.drawCircle(s * 0.76f, s * 0.37f, s * 0.028f, paint)
         paint.color = Color.parseColor("#EF476F")
         canvas.drawCircle(s * 0.23f, s * 0.37f, s * 0.022f, paint)
 
-        // Outer lens ring
         paint.color = Color.parseColor("#0F141C")
         canvas.drawCircle(s * 0.5f, s * 0.54f, s * 0.19f, paint)
         paint.style = Paint.Style.STROKE
@@ -132,12 +120,10 @@ object AppBrandingEngine {
         canvas.drawCircle(s * 0.5f, s * 0.54f, s * 0.175f, paint)
         paint.style = Paint.Style.FILL
 
-        // Sapphire glass lens
         paint.shader = RadialGradient(s * 0.46f, s * 0.49f, s * 0.16f, Color.parseColor("#38BDF8"), Color.parseColor("#0F172A"), Shader.TileMode.CLAMP)
         canvas.drawCircle(s * 0.5f, s * 0.54f, s * 0.13f, paint)
         paint.shader = null
 
-        // Lens highlight reflection
         paint.color = Color.argb(180, 255, 255, 255)
         canvas.drawCircle(s * 0.45f, s * 0.49f, s * 0.032f, paint)
         paint.color = Color.argb(90, 255, 255, 255)
@@ -150,7 +136,6 @@ object AppBrandingEngine {
         canvas.drawRect(0f, 0f, s, s, paint)
         paint.shader = null
 
-        // Map street blocks & roads
         paint.color = Color.parseColor("#1C3B4E")
         canvas.drawRoundRect(RectF(s * 0.12f, s * 0.14f, s * 0.88f, s * 0.86f), 42f, 42f, paint)
 
@@ -161,7 +146,6 @@ object AppBrandingEngine {
         canvas.drawLine(s * 0.14f, s * 0.65f, s * 0.86f, s * 0.35f, paint)
         canvas.drawLine(s * 0.25f, s * 0.16f, s * 0.68f, s * 0.84f, paint)
 
-        // Glowing navigation route
         paint.strokeWidth = 18f
         paint.color = Color.parseColor("#38BDF8")
         val route = Path().apply {
@@ -172,11 +156,9 @@ object AppBrandingEngine {
         canvas.drawPath(route, paint)
         paint.style = Paint.Style.FILL
 
-        // Location Pin Shadow
         paint.color = Color.argb(100, 0, 0, 0)
         canvas.drawOval(RectF(s * 0.40f, s * 0.68f, s * 0.64f, s * 0.75f), paint)
 
-        // Red Map Pin
         paint.shader = LinearGradient(s * 0.5f, s * 0.18f, s * 0.5f, s * 0.70f, Color.parseColor("#FF5A5F"), Color.parseColor("#C81D25"), Shader.TileMode.CLAMP)
         val pin = Path().apply {
             addCircle(s * 0.52f, s * 0.38f, s * 0.14f, Path.Direction.CW)
@@ -198,25 +180,21 @@ object AppBrandingEngine {
         canvas.drawRect(0f, 0f, s, s, paint)
         paint.shader = null
 
-        // Outer glowing AI halo
         paint.shader = RadialGradient(s * 0.5f, s * 0.5f, s * 0.42f, Color.argb(130, 16, 185, 129), Color.TRANSPARENT, Shader.TileMode.CLAMP)
         canvas.drawCircle(s * 0.5f, s * 0.5f, s * 0.42f, paint)
         paint.shader = null
 
-        // Neural orbit ring
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 10f
         paint.color = Color.argb(170, 56, 189, 248)
         canvas.drawCircle(s * 0.5f, s * 0.5f, s * 0.30f, paint)
         paint.style = Paint.Style.FILL
 
-        // Orbit nodes
         paint.color = Color.parseColor("#34D399")
         canvas.drawCircle(s * 0.5f, s * 0.20f, 14f, paint)
         canvas.drawCircle(s * 0.78f, s * 0.62f, 14f, paint)
         canvas.drawCircle(s * 0.22f, s * 0.62f, 14f, paint)
 
-        // Center 4-point AI Sparkle
         paint.shader = LinearGradient(s * 0.3f, s * 0.3f, s * 0.7f, s * 0.7f, Color.WHITE, Color.parseColor("#A7F3D0"), Shader.TileMode.CLAMP)
         val star = Path().apply {
             moveTo(s * 0.50f, s * 0.24f)

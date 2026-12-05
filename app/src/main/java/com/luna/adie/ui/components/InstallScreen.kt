@@ -44,6 +44,7 @@ fun InstallScreen(
     packageId: String,
     logoPreset: AppLogoPreset,
     logoBitmap: Bitmap,
+    isCodeEmpty: Boolean,
     hasErrors: Boolean,
     hasSuccessfulRun: Boolean,
     buildStage: BuildStage,
@@ -74,7 +75,7 @@ fun InstallScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val installAllowed = hasSuccessfulRun && !hasErrors
+    val installAllowed = hasSuccessfulRun && !hasErrors && !isCodeEmpty
     val isBusy = buildStage == BuildStage.BUILDING || buildStage == BuildStage.PACKAGING
 
     Column(
@@ -105,7 +106,7 @@ fun InstallScreen(
                     OutlinedTextField(
                         value = appName,
                         onValueChange = onAppNameChange,
-                        label = { Text("App Name (starts with Luna)") },
+                        label = { Text("App Name") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
@@ -160,8 +161,15 @@ fun InstallScreen(
 
         Card(colors = CardDefaults.cardColors(containerColor = LunaColors.CardBg), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                CheckRow(ok = !hasErrors, label = if (hasErrors) "Fix error first" else "0 syntax errors ($fileName)")
-                CheckRow(ok = hasSuccessfulRun, label = if (hasSuccessfulRun) "RUN verified" else "Press RUN before installing")
+                CheckRow(
+                    ok = !hasErrors && !isCodeEmpty,
+                    label = when {
+                        isCodeEmpty -> "Editor is empty (write or paste code)"
+                        hasErrors -> "Fix error first"
+                        else -> "0 syntax errors ($fileName)"
+                    }
+                )
+                CheckRow(ok = hasSuccessfulRun && !isCodeEmpty, label = if (hasSuccessfulRun && !isCodeEmpty) "RUN verified" else "Press RUN before installing")
                 CheckRow(ok = hasInstallPermission, label = if (hasInstallPermission) "Install permission granted" else "Need REQUEST_INSTALL_PACKAGES")
             }
         }
@@ -188,10 +196,15 @@ fun InstallScreen(
         }
 
         if (!installAllowed) {
-            Text("Fix error first and press RUN cleanly to unlock APK build & install.", color = LunaColors.ErrorRed, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = if (isCodeEmpty) "Write or paste code first, then press RUN to unlock APK build."
+                else "Fix error first and press RUN cleanly to unlock APK build & install.",
+                color = LunaColors.ErrorRed,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            )
         }
 
-        // Save to File Buttons (Saves straight to Downloads/LunaBuilds/)
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(
                 onClick = onSaveApkToFile,
@@ -206,7 +219,7 @@ fun InstallScreen(
 
             OutlinedButton(
                 onClick = onSaveSourceToDownloads,
-                enabled = !hasErrors,
+                enabled = !hasErrors && !isCodeEmpty,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.weight(1f).height(48.dp)
             ) {
@@ -216,7 +229,6 @@ fun InstallScreen(
             }
         }
 
-        // Keep Build & Install APK Button
         Button(
             onClick = onBuildAndInstall,
             enabled = installAllowed && !isBusy,
@@ -228,6 +240,7 @@ fun InstallScreen(
             Spacer(Modifier.width(8.dp))
             Text(
                 text = when {
+                    isCodeEmpty -> "Editor is empty"
                     !installAllowed -> "Fix error first"
                     !hasInstallPermission -> "Grant Install Permission"
                     else -> "Build & Install $appName"
