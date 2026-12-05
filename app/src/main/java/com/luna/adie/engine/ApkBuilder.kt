@@ -6,14 +6,20 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import com.android.apksig.ApkSigner
 import com.luna.adie.model.BuildStage
 import com.luna.adie.model.IdeLanguage
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.io.OutputStream
+import java.security.KeyStore
+import java.security.PrivateKey
+import java.security.cert.X509Certificate
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 data class BuildOutcome(
@@ -22,20 +28,24 @@ data class BuildOutcome(
     val message: String
 )
 
+private class CountingOutputStream(private val out: OutputStream) : OutputStream() {
+    var count: Long = 0L; private set
+    override fun write(b: Int) { out.write(b); count++ }
+    override fun write(b: ByteArray, off: Int, len: Int) { out.write(b, off, len); count += len }
+    override fun flush() = out.flush()
+    override fun close() = out.close()
+}
+
 object ApkBuilder {
 
-    fun canRequestPackageInstalls(context: Context): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.packageManager.canRequestPackageInstalls()
-        } else true
-    }
+    fun canRequestPackageInstalls(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.packageManager.canRequestPackageInstalls() else true
 
-    fun requestInstallPermissionIntent(context: Context): Intent {
-        return Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+    fun requestInstallPermissionIntent(context: Context): Intent =
+        Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
             data = Uri.parse("package:${context.packageName}")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-    }
 
     suspend fun buildApk(
         context: Context,
@@ -48,45 +58,90 @@ object ApkBuilder {
         try {
             onStageChange(BuildStage.BUILDING)
             onLog("Building '$appName' (${language.label})...")
-            delay(300)
 
             val buildDir = File(context.filesDir, "builds").apply { mkdirs() }
-            val outApk = File(buildDir, "${appName.substringBeforeLast('.')}.apk")
-            val toolchainDir = File(context.filesDir, "toolchain")
-            val baseTemplateApk = File(toolchainDir, "base-template-signed.apk")
-            val nativeCompiler = File(toolchainDir, "build-apk.sh")
+            val unsignedApk = File(buildDir, "unsigned.apk")
+            val signedApk = File(buildDir, "${appName.substringBeforeLast('.')}.apk")
 
             onStageChange(BuildStage.PACKAGING)
+            onLog("Injecting code into Runner APK...")
 
-            if (nativeCompiler.exists() && nativeCompiler.canExecute()) {
-                val srcFile = File(buildDir, appName).apply { writeText(code) }
-                val process = ProcessBuilder("sh", nativeCompiler.absolutePath, srcFile.absolutePath, outApk.absolutePath)
-                    .redirectErrorStream(true).start()
-                process.inputStream.bufferedReader().forEachLine { onLog(it) }
-                val exit = process.waitFor()
-                if (exit != 0 || !outApk.exists()) {
-                    onStageChange(BuildStage.FAILED)
-                    return@withContext BuildOutcome(false, null, "Toolchain exited with code $exit")
+            CountingOutputStream(FileOutputStream(unsignedApk)).use { countingOut ->
+                ZipOutputStream(countingOut).use { zos ->
+                    context.assets.open("luna-runner-base.apk").use { assetStream ->
+                        ZipInputStream(assetStream).use { zis ->
+                            var entry = zis.nextEntry
+                            while (entry != null) {
+                                val name = entry.name
+                                val skip = name.startsWith("META-INF/") ||
+                                    name == "assets/luna_code.txt" ||
+                                    name == "assets/luna_meta.properties"
+                                if (!skip && !entry.isDirectory) {
+                                    val data = zis.readBytes()
+                                    if (name == "resources.arsc") {
+                                        zos.flush()
+                                        val nameBytes = name.toByteArray(Charsets.UTF_8)
+                                        val mod = ((countingOut.count + 30 + nameBytes.size) % 4).toInt()
+                                        val pad = if (mod == 0) 0 else 4 - mod
+                                        val crc = CRC32().apply { update(data) }.value
+                                        val storedEntry = ZipEntry(name).apply {
+                                            method = ZipEntry.STORED
+                                            size = data.size.toLong()
+                                            compressedSize = data.size.toLong()
+                                            this.crc = crc
+                                            if (pad > 0) extra = ByteArray(pad)
+                                        }
+                                        zos.putNextEntry(storedEntry)
+                                        zos.write(data)
+                                        zos.closeEntry()
+                                    } else {
+                                        zos.putNextEntry(ZipEntry(name))
+                                        zos.write(data)
+                                        zos.closeEntry()
+                                    }
+                                }
+                                zis.closeEntry()
+                                entry = zis.nextEntry
+                            }
+                        }
+                    }
+
+                    // Inject user's pasted code and metadata
+                    zos.putNextEntry(ZipEntry("assets/luna_code.txt"))
+                    zos.write(code.toByteArray(Charsets.UTF_8))
+                    zos.closeEntry()
+
+                    zos.putNextEntry(ZipEntry("assets/luna_meta.properties"))
+                    zos.write("language=${language.name}\nfileName=$appName\n".toByteArray(Charsets.UTF_8))
+                    zos.closeEntry()
                 }
-            } else if (baseTemplateApk.exists()) {
-                baseTemplateApk.copyTo(outApk, overwrite = true)
-            } else {
-                ZipOutputStream(FileOutputStream(outApk)).use { zip ->
-                    zip.putNextEntry(ZipEntry("AndroidManifest.xml"))
-                    zip.write("<manifest package=\"com.luna.generated\"/>".toByteArray())
-                    zip.closeEntry()
-                    zip.putNextEntry(ZipEntry("assets/main.${language.extension}"))
-                    zip.write(code.toByteArray())
-                    zip.closeEntry()
-                }
-                delay(250)
             }
 
+            onLog("Signing APK (v1 + v2)...")
+            val keyStore = KeyStore.getInstance("PKCS12").apply {
+                context.assets.open("luna-debug.p12").use { load(it, "android".toCharArray()) }
+            }
+            val alias = keyStore.aliases().nextElement()
+            val privateKey = keyStore.getKey(alias, "android".toCharArray()) as PrivateKey
+            val certs = keyStore.getCertificateChain(alias).map { it as X509Certificate }
+
+            val signerConfig = ApkSigner.SignerConfig.Builder("LUNA", privateKey, certs).build()
+            ApkSigner.Builder(listOf(signerConfig))
+                .setInputApk(unsignedApk)
+                .setOutputApk(signedApk)
+                .setV1SigningEnabled(true)
+                .setV2SigningEnabled(true)
+                .setV3SigningEnabled(false)
+                .setMinSdkVersion(26)
+                .build()
+                .sign()
+
+            unsignedApk.delete()
+
             onStageChange(BuildStage.BUILD_SUCCESS)
-            onLog("Build Success -> ${outApk.name} (${outApk.length()} bytes)")
-            delay(200)
+            onLog("Build Success -> ${signedApk.name} (${signedApk.length()} bytes)")
             onStageChange(BuildStage.READY_TO_INSTALL)
-            BuildOutcome(true, outApk, "APK built and ready to install.")
+            BuildOutcome(true, signedApk, "Signed APK built and ready to install!")
         } catch (e: Exception) {
             onStageChange(BuildStage.FAILED)
             BuildOutcome(false, null, "Build error: ${e.message}")

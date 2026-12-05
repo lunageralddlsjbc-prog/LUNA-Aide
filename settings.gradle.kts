@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "LunaADIE"
-include(":app")
+include(":app", ":runner")

@@ -16,8 +16,20 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+      - name: Prepare Runner Base APK & Signing Key
+        run: |
+          mkdir -p app/src/main/assets
+          rm -f app/src/main/assets/luna-debug.p12
+          keytool -genkeypair -v \
+            -keystore app/src/main/assets/luna-debug.p12 \
+            -storetype PKCS12 -alias luna \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass android -keypass android \
+            -dname "CN=LunaADIE,O=Luna,C=PH"
+          gradle :runner:assembleDebug --no-daemon
+          cp runner/build/outputs/apk/debug/runner-debug.apk app/src/main/assets/luna-runner-base.apk
+      - name: Build Luna ADIE Debug APK
+        run: gradle :app:assembleDebug --no-daemon
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
