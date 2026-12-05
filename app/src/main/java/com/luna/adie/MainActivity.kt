@@ -83,12 +83,14 @@ fun LunaAdieApp(vm: LunaViewModel = viewModel()) {
                 BottomTab.INSTALL -> InstallScreen(
                     fileName = vm.fileName,
                     appName = vm.appName,
+                    packageId = vm.currentPackageId,
                     logoPreset = vm.logoPreset,
                     logoBitmap = vm.currentLogoBitmap(),
                     hasErrors = vm.hasErrors,
                     hasSuccessfulRun = vm.hasSuccessfulRun,
                     buildStage = vm.buildStage,
                     onAppNameChange = vm::updateAppName,
+                    onBumpPackageId = vm::bumpUniquePackageId,
                     onSelectLogoPreset = vm::selectLogoPreset,
                     onPickPhotoLogo = vm::importCustomLogoPhoto,
                     onBuildAndInstall = vm::buildAndInstall

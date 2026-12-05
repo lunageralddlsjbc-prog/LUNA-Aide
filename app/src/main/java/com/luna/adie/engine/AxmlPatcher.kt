@@ -4,14 +4,17 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/**
- * Rewrites specific strings inside Android Binary XML (AndroidManifest.xml)
- * StringPool so built APKs get custom app names and unique package IDs cleanly.
- */
 object AxmlPatcher {
 
-    fun patchStrings(axmlBytes: ByteArray, replacements: Map<String, String>): ByteArray {
-        if (axmlBytes.size < 36 || replacements.isEmpty()) return axmlBytes
+    fun patchManifest(
+        axmlBytes: ByteArray,
+        oldPkg: String,
+        newPkg: String,
+        keepActivityClass: String,
+        oldLabel: String,
+        newLabel: String
+    ): ByteArray {
+        if (axmlBytes.size < 36) return axmlBytes
         val buf = ByteBuffer.wrap(axmlBytes).order(ByteOrder.LITTLE_ENDIAN)
 
         val fileType = buf.getShort(0).toInt() and 0xFFFF
@@ -35,7 +38,13 @@ object AxmlPatcher {
         val strings = MutableList(stringCount) { i ->
             val absOff = spStart + stringsStart + oldOffsets[i]
             val decoded = if (isUtf8) readUtf8(axmlBytes, absOff) else readUtf16(axmlBytes, absOff)
-            replacements[decoded] ?: decoded
+            when {
+                decoded == oldLabel -> newLabel
+                decoded == oldPkg -> newPkg
+                decoded == keepActivityClass -> decoded
+                decoded.startsWith("$oldPkg.") -> newPkg + decoded.removePrefix(oldPkg)
+                else -> decoded
+            }
         }
 
         val newStringData = ByteArrayOutputStream()
@@ -48,7 +57,6 @@ object AxmlPatcher {
 
         val newStringsBytes = newStringData.toByteArray()
         val newStringsStart = spHeaderSize + (stringCount + styleCount) * 4
-        val oldStringsAbsStart = spStart + stringsStart
         val oldStylesAbsStart = if (styleCount > 0 && stylesStart > 0) spStart + stylesStart else spStart + spChunkSize
         val stylesLength = (spStart + spChunkSize - oldStylesAbsStart).coerceAtLeast(0)
         val newStylesStart = if (styleCount > 0 && stylesStart > 0) newStringsStart + newStringsBytes.size else 0
@@ -68,7 +76,7 @@ object AxmlPatcher {
         out.putInt(newSpChunkSize)
         out.putInt(stringCount)
         out.putInt(styleCount)
-        out.putInt(flags and 1.inv()) // Clear SORTED_FLAG
+        out.putInt(flags and 1.inv())
         out.putInt(newStringsStart)
         out.putInt(newStylesStart)
 
@@ -77,12 +85,8 @@ object AxmlPatcher {
             out.putInt(buf.getInt(spStart + spHeaderSize + (stringCount + i) * 4))
         }
         out.put(newStringsBytes)
-        if (stylesLength > 0) {
-            out.put(axmlBytes, oldStylesAbsStart, stylesLength)
-        }
-        if (tailLength > 0) {
-            out.put(axmlBytes, afterSpOffset, tailLength)
-        }
+        if (stylesLength > 0) out.put(axmlBytes, oldStylesAbsStart, stylesLength)
+        if (tailLength > 0) out.put(axmlBytes, afterSpOffset, tailLength)
         return out.array()
     }
 

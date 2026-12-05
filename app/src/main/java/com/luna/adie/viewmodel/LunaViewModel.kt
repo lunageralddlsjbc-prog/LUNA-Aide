@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.TextRange
@@ -38,6 +39,7 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
     var appName by mutableStateOf("LunaCam"); private set
     var logoPreset by mutableStateOf(AppLogoPreset.AUTO); private set
     var customLogoBitmap by mutableStateOf<Bitmap?>(null); private set
+    private var idSuffixCounter by mutableIntStateOf(0)
 
     private val projectsDir = File(application.filesDir, "projects").apply { mkdirs() }
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
@@ -45,17 +47,29 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
     val hasErrors: Boolean get() = diagnostics.any { it.isError }
     val canInstall: Boolean get() = hasSuccessfulRun && !hasErrors
 
+    val currentPackageId: String
+        get() {
+            val base = AppBrandingEngine.toPackageId(AppBrandingEngine.normalizeLunaName(appName))
+            return if (idSuffixCounter == 0) base else "${base}_v$idSuffixCounter"
+        }
+
+    fun bumpUniquePackageId() {
+        idSuffixCounter++
+    }
+
     fun currentLogoBitmap(): Bitmap =
         AppBrandingEngine.generateIconBitmap(logoPreset, codeField.text, fileName, customLogoBitmap)
 
     fun updateAppName(name: String) {
         appName = name
+        idSuffixCounter = 0
     }
 
     fun selectLogoPreset(preset: AppLogoPreset) {
         logoPreset = preset
         if (preset != AppLogoPreset.PHOTO) {
             appName = AppBrandingEngine.suggestAppName(preset, codeField.text, fileName)
+            idSuffixCounter = 0
         }
     }
 
@@ -75,6 +89,7 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
     private fun refreshAutoBranding() {
         if (logoPreset != AppLogoPreset.PHOTO) {
             appName = AppBrandingEngine.suggestAppName(logoPreset, codeField.text, fileName)
+            idSuffixCounter = 0
         }
     }
 
@@ -200,7 +215,7 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
 
         val finalName = AppBrandingEngine.normalizeLunaName(appName)
         appName = finalName
-        val packageId = AppBrandingEngine.toPackageId(finalName)
+        val packageId = currentPackageId
         val logo = currentLogoBitmap()
 
         viewModelScope.launch {

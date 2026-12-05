@@ -66,7 +66,7 @@ object ApkBuilder {
 
             val buildDir = File(context.filesDir, "builds").apply { mkdirs() }
             val unsignedApk = File(buildDir, "unsigned.apk")
-            val signedApk = File(buildDir, "${appLabel.replace(Regex("[^A-Za-z0-9_-]"), "")}.apk")
+            val signedApk = File(buildDir, "${packageId.substringAfterLast('.')}.apk")
 
             val pngBytes = ByteArrayOutputStream().apply {
                 iconBitmap.compress(Bitmap.CompressFormat.PNG, 100, this)
@@ -78,7 +78,7 @@ object ApkBuilder {
             }.toByteArray()
 
             onStageChange(BuildStage.PACKAGING)
-            onLog("Applying custom logo & '$appLabel' manifest...")
+            onLog("Patching manifest & custom logo...")
 
             CountingOutputStream(FileOutputStream(unsignedApk)).use { countingOut ->
                 ZipOutputStream(countingOut).use { zos ->
@@ -94,12 +94,13 @@ object ApkBuilder {
                                     var data = zis.readBytes()
 
                                     if (name == "AndroidManifest.xml") {
-                                        data = AxmlPatcher.patchStrings(
-                                            data,
-                                            mapOf(
-                                                "LunaAppPlaceholder" to appLabel,
-                                                "com.luna.adie.runner" to packageId
-                                            )
+                                        data = AxmlPatcher.patchManifest(
+                                            axmlBytes = data,
+                                            oldPkg = "com.luna.adie.runner",
+                                            newPkg = packageId,
+                                            keepActivityClass = "com.luna.adie.runner.RunnerActivity",
+                                            oldLabel = "LunaAppPlaceholder",
+                                            newLabel = appLabel
                                         )
                                     } else if (name.startsWith("res/") && name.endsWith(".png")) {
                                         data = pngBytes
@@ -169,7 +170,7 @@ object ApkBuilder {
             onStageChange(BuildStage.BUILD_SUCCESS)
             onLog("Build Success -> ${signedApk.name} (${signedApk.length()} bytes)")
             onStageChange(BuildStage.READY_TO_INSTALL)
-            BuildOutcome(true, signedApk, "$appLabel built and ready to install!")
+            BuildOutcome(true, signedApk, "$appLabel ($packageId) ready to install!")
         } catch (e: Exception) {
             onStageChange(BuildStage.FAILED)
             BuildOutcome(false, null, "Build error: ${e.message}")

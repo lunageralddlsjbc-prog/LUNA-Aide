@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -22,6 +23,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,12 +39,14 @@ import com.luna.adie.ui.theme.LunaColors
 fun InstallScreen(
     fileName: String,
     appName: String,
+    packageId: String,
     logoPreset: AppLogoPreset,
     logoBitmap: Bitmap,
     hasErrors: Boolean,
     hasSuccessfulRun: Boolean,
     buildStage: BuildStage,
     onAppNameChange: (String) -> Unit,
+    onBumpPackageId: () -> Unit,
     onSelectLogoPreset: (AppLogoPreset) -> Unit,
     onPickPhotoLogo: (Uri) -> Unit,
     onBuildAndInstall: () -> Unit,
@@ -78,7 +82,6 @@ fun InstallScreen(
     ) {
         Text("Build & Install APK", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
 
-        // App Name + Live Custom Logo Preview Card
         Card(
             colors = CardDefaults.cardColors(containerColor = LunaColors.CardBg),
             shape = RoundedCornerShape(14.dp),
@@ -100,6 +103,26 @@ fun InstallScreen(
                         label = { Text("App Name (starts with Luna)") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "ID: $packageId",
+                        color = LunaColors.TextMuted,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "+ New ID",
+                        color = LunaColors.AccentBlue,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .background(LunaColors.PanelBg, RoundedCornerShape(6.dp))
+                            .clickable(onClick = onBumpPackageId)
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
 
@@ -130,7 +153,6 @@ fun InstallScreen(
             }
         }
 
-        // Pre-flight Checks Card
         Card(colors = CardDefaults.cardColors(containerColor = LunaColors.CardBg), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 CheckRow(ok = !hasErrors, label = if (hasErrors) "Fix error first" else "0 syntax errors ($fileName)")
@@ -139,7 +161,6 @@ fun InstallScreen(
             }
         }
 
-        // Build Status Card
         Card(colors = CardDefaults.cardColors(containerColor = LunaColors.PanelBg), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp)) {
                 Text("Build Status", color = LunaColors.TextMuted, fontSize = 12.sp)
