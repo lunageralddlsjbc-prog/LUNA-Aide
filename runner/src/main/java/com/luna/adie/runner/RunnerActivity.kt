@@ -87,14 +87,13 @@ class RunnerActivity : Activity() {
                     gravity = Gravity.CENTER
                 })
                 addView(Button(this@RunnerActivity).apply {
-                    text = "Capture"
+                    text = "Shutter"
                     setOnClickListener { Toast.makeText(this@RunnerActivity, "Photo captured!", Toast.LENGTH_SHORT).show() }
                 })
             })
         }
 
-        val buttonLabels = Regex("""Button\s*\([^)]*\)\s*\{[^}]*?Text\s*\(\s*"([^"]+)"""", RegexOption.DOT_MATCHES_ALL)
-            .findAll(code).map { it.groupValues[1] }.distinct().toList()
+        val buttonLabels = extractButtonLabels(code).distinct().take(4)
 
         Regex("""(?:Text\s*\(|setText\s*\(|title\s*=\s*)"([^"]+)"""").findAll(code)
             .map { it.groupValues[1] }.distinct()
@@ -105,20 +104,76 @@ class RunnerActivity : Activity() {
                     text = txt
                     setTextColor(Color.parseColor("#D4D4D4"))
                     textSize = 15f
-                    setPadding(0, 16, 0, 16)
+                    setPadding(0, 18, 0, 18)
                 })
             }
 
-        buttonLabels.take(4).forEach { label ->
-            body.addView(Button(this).apply {
-                text = label
-                setOnClickListener { Toast.makeText(this@RunnerActivity, "Clicked $label", Toast.LENGTH_SHORT).show() }
-            })
+        Regex("""(?:placeholder|hint|label)\s*=\s*(?:\{\s*Text\s*\(\s*)?"([^"]+)"""").findAll(code)
+            .map { it.groupValues[1] }.distinct().take(4)
+            .forEach { hintText ->
+                body.addView(EditText(this).apply {
+                    hint = hintText
+                    setTextColor(Color.WHITE)
+                    setHintTextColor(Color.GRAY)
+                })
+            }
+
+        if (buttonLabels.isNotEmpty()) {
+            val btnRow = LinearLayout(this).apply {
+                orientation = if (buttonLabels.size > 1) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+                setPadding(0, 16, 0, 16)
+            }
+            buttonLabels.forEachIndexed { idx, label ->
+                btnRow.addView(Button(this).apply {
+                    text = label
+                    setTextColor(Color.WHITE)
+                    setBackgroundColor(Color.parseColor(if (idx == 0) "#007ACC" else "#2D2D30"))
+                    setOnClickListener { Toast.makeText(this@RunnerActivity, "Clicked $label", Toast.LENGTH_SHORT).show() }
+                }, LinearLayout.LayoutParams(
+                    if (buttonLabels.size > 1) 0 else ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    if (buttonLabels.size > 1) 1f else 0f
+                ).apply { setMargins(8, 8, 8, 8) })
+            }
+            body.addView(btnRow)
         }
 
         val scroll = ScrollView(this).apply { addView(body) }
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         return root
+    }
+
+    private fun extractButtonLabels(code: String): List<String> {
+        val labels = mutableListOf<String>()
+        val btnStartRegex = Regex("""\b(?:Button|OutlinedButton|TextButton)\s*\(""")
+        val textRegex = Regex("""Text\s*\(\s*"([^"]+)"""")
+
+        btnStartRegex.findAll(code).forEach { match ->
+            var i = match.range.last
+            var parenDepth = 1
+            while (i + 1 < code.length && parenDepth > 0) {
+                i++
+                when (code[i]) {
+                    '(' -> parenDepth++
+                    ')' -> parenDepth--
+                }
+            }
+            val bodyStart = code.indexOf('{', startIndex = i)
+            if (bodyStart != -1) {
+                var braceDepth = 1
+                var j = bodyStart
+                while (j + 1 < code.length && braceDepth > 0) {
+                    j++
+                    when (code[j]) {
+                        '{' -> braceDepth++
+                        '}' -> braceDepth--
+                    }
+                }
+                val body = code.substring(bodyStart, (j + 1).coerceAtMost(code.length))
+                textRegex.find(body)?.let { labels.add(it.groupValues[1]) }
+            }
+        }
+        return labels
     }
 
     private fun inflateXml(xml: String): View {
