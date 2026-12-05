@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.hardware.camera2.CameraCharacteristics
@@ -25,6 +26,9 @@ import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.widget.*
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import dev.ffmpegkit.llama.Llama
 import dev.ffmpegkit.llama.LlamaConfig
 import kotlinx.coroutines.*
@@ -38,6 +42,7 @@ import java.io.FileOutputStream
 import java.io.StringReader
 import java.util.Locale
 import java.util.Properties
+import kotlin.math.max
 
 private interface GgufSession {
     suspend fun complete(prompt: String, systemPrompt: String, maxTokens: Int): Pair<String, Float>
@@ -61,6 +66,7 @@ class RunnerActivity : Activity() {
         private const val REQ_CAM_PERM = 9004
         private const val REQ_NOTIF_PERM = 9005
         private const val REQ_WEB_CAM_PERM = 9006
+        private const val REQ_PICK_AI_PHOTO = 9007
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -136,19 +142,48 @@ class RunnerActivity : Activity() {
         if (resultCode != RESULT_OK) return
         when (requestCode) {
             REQ_PICK_GGUF -> data?.data?.let { importModelFromUri(it) }
+            REQ_PICK_AI_PHOTO -> data?.data?.let { uri ->
+                scope.launch(Dispatchers.IO) {
+                    val bmp = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                    if (bmp != null) processBitmapForAi(bmp)
+                }
+            }
             REQ_TAKE_PHOTO -> {
                 @Suppress("DEPRECATION")
                 val bmp = data?.extras?.get("data") as? Bitmap ?: return
-                val baos = ByteArrayOutputStream()
-                bmp.compress(Bitmap.CompressFormat.JPEG, 85, baos)
-                val url = "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
-                notifyJs("window.onCameraPhoto && window.onCameraPhoto(${JSONObject.quote(url)})")
+                processBitmapForAi(bmp)
             }
             REQ_VOICE -> {
                 val spoken = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
                 if (spoken.isNotEmpty()) notifyJs("window.onVoiceResult && window.onVoiceResult(${JSONObject.quote(spoken)})")
             }
         }
+    }
+
+    private fun processBitmapForAi(bmp: Bitmap) {
+        val maxSide = max(bmp.width, bmp.height)
+        val scaled = if (maxSide > 1024) {
+            val ratio = 1024f / maxSide
+            Bitmap.createScaledBitmap(bmp, (bmp.width * ratio).toInt().coerceAtLeast(1), (bmp.height * ratio).toInt().coerceAtLeast(1), true)
+        } else bmp
+
+        val baos = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+        val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+        val dataUrl = "data:image/jpeg;base64,$b64"
+
+        notifyJs("window.onCameraPhoto && window.onCameraPhoto(${JSONObject.quote(dataUrl)})")
+
+        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        val image = InputImage.fromBitmap(scaled, 0)
+        recognizer.process(image)
+            .addOnSuccessListener { visionText ->
+                val ocr = visionText.text.trim()
+                notifyJs("window.onAiPhotoPicked && window.onAiPhotoPicked(${JSONObject.quote(dataUrl)}, ${JSONObject.quote(b64)}, ${JSONObject.quote(ocr)})")
+            }
+            .addOnFailureListener {
+                notifyJs("window.onAiPhotoPicked && window.onAiPhotoPicked(${JSONObject.quote(dataUrl)}, ${JSONObject.quote(b64)}, '')")
+            }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -214,7 +249,7 @@ class RunnerActivity : Activity() {
         scope.launch(Dispatchers.IO) {
             try {
                 activeSession?.close(); isModelReady = false
-                val cpuThreads = Runtime.getRuntime().availableProcessors().coerceIn(4, 6)
+                val cpuThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
                 val model = Llama.loadModel(
                     modelPath = file.absolutePath,
                     config = LlamaConfig(contextSize = 512, threads = cpuThreads)
@@ -251,9 +286,7 @@ class RunnerActivity : Activity() {
             }
         }
 
-        @JavascriptInterface fun ask(prompt: String, systemPrompt: String) {
-            askWithLimit(prompt, systemPrompt, 48)
-        }
+        @JavascriptInterface fun ask(prompt: String, systemPrompt: String) = askWithLimit(prompt, systemPrompt, 64)
 
         @JavascriptInterface fun askWithLimit(prompt: String, systemPrompt: String, maxTokens: Int) {
             val session = activeSession ?: return notifyJs("window.onNativeAiError && window.onNativeAiError('Tap Import .gguf Model first.')")
@@ -261,7 +294,7 @@ class RunnerActivity : Activity() {
             scope.launch(Dispatchers.IO) {
                 try {
                     val startMs = System.currentTimeMillis()
-                    val (reply, tps) = session.complete(prompt, systemPrompt, maxTokens.coerceIn(16, 256))
+                    val (reply, tps) = session.complete(prompt, systemPrompt, maxTokens.coerceIn(16, 300))
                     val sec = (System.currentTimeMillis() - startMs) / 1000.0
                     notifyJs("window.onNativeAiReply && window.onNativeAiReply(${JSONObject.quote(reply)}, $tps, $sec)")
                 } catch (e: Exception) {
@@ -272,6 +305,13 @@ class RunnerActivity : Activity() {
     }
 
     inner class DeviceJsBridge {
+        @JavascriptInterface fun pickPhotoForAi() {
+            runOnUiThread {
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE); type = "image/*"
+                }, REQ_PICK_AI_PHOTO)
+            }
+        }
         @JavascriptInterface fun takePhoto() {
             runOnUiThread {
                 if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
