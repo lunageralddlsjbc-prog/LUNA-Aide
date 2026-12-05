@@ -73,7 +73,7 @@ fun PreviewScreen(
                             }
                         }
                     },
-                    update = { it.loadDataWithBaseURL(null, previewResult.html, "text/html", "UTF-8", null) }
+                    update = { it.loadDataWithBaseURL("http://127.0.0.1:8080/", previewResult.html, "text/html", "UTF-8", null) }
                 )
             }
             is PreviewResult.XmlPreview -> {

@@ -35,7 +35,7 @@ class RunnerActivity : Activity() {
                 val webView = WebView(this).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
-                    loadDataWithBaseURL(null, code, "text/html", "UTF-8", null)
+                    loadDataWithBaseURL("http://127.0.0.1:8080/", code, "text/html", "UTF-8", null)
                 }
                 setContentView(webView)
             }
