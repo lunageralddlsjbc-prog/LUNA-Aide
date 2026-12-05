@@ -15,6 +15,7 @@ import android.hardware.camera2.CameraManager
 import android.net.Uri
 import android.os.*
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
 import android.util.Base64
 import android.view.View
@@ -39,7 +40,7 @@ import java.util.Locale
 import java.util.Properties
 
 private interface GgufSession {
-    suspend fun complete(prompt: String, systemPrompt: String): String
+    suspend fun complete(prompt: String, systemPrompt: String, maxTokens: Int): Pair<String, Float>
     suspend fun close()
 }
 
@@ -49,6 +50,7 @@ class RunnerActivity : Activity() {
     private var activeSession: GgufSession? = null
     private var webViewRef: WebView? = null
     private var isModelReady = false
+    private var loadedModelName = ""
     private var pendingNotif: Pair<String, String>? = null
     private var pendingWebPerm: PermissionRequest? = null
 
@@ -92,9 +94,7 @@ class RunnerActivity : Activity() {
                                         pendingWebPerm = request
                                         requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_WEB_CAM_PERM)
                                     }
-                                } else {
-                                    request.grant(request.resources)
-                                }
+                                } else request.grant(request.resources)
                             }
                         }
                     }
@@ -115,7 +115,19 @@ class RunnerActivity : Activity() {
 
     private fun autoLoadSavedModel() {
         val saved = File(filesDir, "models/active_model.gguf")
-        if (saved.exists() && saved.length() > 10_000_000L) loadModelFile(saved)
+        val nameFile = File(filesDir, "models/model_name.txt")
+        if (saved.exists() && saved.length() > 10_000_000L) {
+            loadedModelName = if (nameFile.exists()) nameFile.readText().trim() else "Offline GGUF"
+            loadModelFile(saved, loadedModelName)
+        }
+    }
+
+    private fun getFileName(uri: Uri): String {
+        contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx != -1 && cursor.moveToFirst()) return cursor.getString(idx)
+        }
+        return "model.gguf"
     }
 
     @Deprecated("Deprecated in Java")
@@ -149,11 +161,8 @@ class RunnerActivity : Activity() {
                 pendingNotif = null
             }
             REQ_WEB_CAM_PERM -> {
-                val req = pendingWebPerm
-                pendingWebPerm = null
-                if (req != null) {
-                    if (granted) req.grant(req.resources) else req.deny()
-                }
+                val req = pendingWebPerm; pendingWebPerm = null
+                if (req != null) { if (granted) req.grant(req.resources) else req.deny() }
             }
         }
     }
@@ -168,16 +177,18 @@ class RunnerActivity : Activity() {
     }
 
     private fun importModelFromUri(uri: Uri) {
-        notifyJs("window.onModelStatus && window.onModelStatus('Importing .gguf model...', false)")
+        val pickedName = getFileName(uri)
+        notifyJs("window.onModelStatus && window.onModelStatus(${JSONObject.quote("Importing $pickedName...")}, false)")
         scope.launch(Dispatchers.IO) {
             try {
                 val modelsDir = File(filesDir, "models").apply { mkdirs() }
                 val dest = File(modelsDir, "active_model.gguf")
+                File(modelsDir, "model_name.txt").writeText(pickedName)
                 val totalSize = contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: -1L
                 var copied = 0L; var lastPct = -1
                 contentResolver.openInputStream(uri)?.use { input ->
                     FileOutputStream(dest).use { output ->
-                        val buf = ByteArray(64 * 1024)
+                        val buf = ByteArray(128 * 1024)
                         while (true) {
                             val r = input.read(buf); if (r <= 0) break
                             output.write(buf, 0, r); copied += r
@@ -185,32 +196,39 @@ class RunnerActivity : Activity() {
                                 val pct = ((copied * 100) / totalSize).toInt().coerceIn(0, 100)
                                 if (pct != lastPct && pct % 5 == 0) {
                                     lastPct = pct
-                                    notifyJs("window.onModelStatus && window.onModelStatus('Importing model: $pct%', false)")
+                                    notifyJs("window.onModelStatus && window.onModelStatus('Importing $pickedName: $pct%', false)")
                                 }
                             }
                         }
                     }
                 } ?: throw IllegalStateException("Cannot open file")
-                loadModelFile(dest)
+                loadModelFile(dest, pickedName)
             } catch (e: Exception) {
                 notifyJs("window.onModelStatus && window.onModelStatus(${JSONObject.quote("Import failed: ${e.message}")}, false)")
             }
         }
     }
 
-    private fun loadModelFile(file: File) {
-        notifyJs("window.onModelStatus && window.onModelStatus('Loading Qwen GGUF into RAM...', false)")
+    private fun loadModelFile(file: File, displayName: String) {
+        notifyJs("window.onModelStatus && window.onModelStatus(${JSONObject.quote("Loading $displayName...")}, false)")
         scope.launch(Dispatchers.IO) {
             try {
                 activeSession?.close(); isModelReady = false
-                val model = Llama.loadModel(modelPath = file.absolutePath, config = LlamaConfig(contextSize = 1024, threads = 4))
+                val cpuThreads = Runtime.getRuntime().availableProcessors().coerceIn(4, 6)
+                val model = Llama.loadModel(
+                    modelPath = file.absolutePath,
+                    config = LlamaConfig(contextSize = 512, threads = cpuThreads)
+                )
                 activeSession = object : GgufSession {
-                    override suspend fun complete(prompt: String, systemPrompt: String): String =
-                        Llama.complete(model, prompt = prompt, systemPrompt = systemPrompt, maxTokens = 256).text
+                    override suspend fun complete(prompt: String, systemPrompt: String, maxTokens: Int): Pair<String, Float> {
+                        val res = Llama.complete(model, prompt = prompt, systemPrompt = systemPrompt, maxTokens = maxTokens)
+                        return res.text to res.tokensPerSecond
+                    }
                     override suspend fun close() { Llama.releaseModel(model) }
                 }
+                loadedModelName = displayName
                 isModelReady = true
-                notifyJs("window.onModelStatus && window.onModelStatus('Model Loaded • Offline Ready!', true)")
+                notifyJs("window.onModelStatus && window.onModelStatus(${JSONObject.quote("Ready • $displayName")}, true)")
             } catch (e: Exception) {
                 isModelReady = false
                 notifyJs("window.onModelStatus && window.onModelStatus(${JSONObject.quote("Load error: ${e.message}")}, false)")
@@ -223,6 +241,8 @@ class RunnerActivity : Activity() {
     inner class GgufJsBridge {
         @JavascriptInterface fun isAvailable(): Boolean = true
         @JavascriptInterface fun isModelLoaded(): Boolean = isModelReady
+        @JavascriptInterface fun getModelName(): String = loadedModelName
+
         @JavascriptInterface fun pickModel() {
             runOnUiThread {
                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -230,15 +250,22 @@ class RunnerActivity : Activity() {
                 }, REQ_PICK_GGUF)
             }
         }
+
         @JavascriptInterface fun ask(prompt: String, systemPrompt: String) {
-            val session = activeSession ?: return notifyJs("window.onNativeAiError && window.onNativeAiError('Import .gguf Model first.')")
-            if (!isModelReady) return notifyJs("window.onNativeAiError && window.onNativeAiError('Model loading...')")
+            askWithLimit(prompt, systemPrompt, 48)
+        }
+
+        @JavascriptInterface fun askWithLimit(prompt: String, systemPrompt: String, maxTokens: Int) {
+            val session = activeSession ?: return notifyJs("window.onNativeAiError && window.onNativeAiError('Tap Import .gguf Model first.')")
+            if (!isModelReady) return notifyJs("window.onNativeAiError && window.onNativeAiError('Model is still loading...')")
             scope.launch(Dispatchers.IO) {
                 try {
-                    val reply = session.complete(prompt, systemPrompt)
-                    notifyJs("window.onNativeAiReply && window.onNativeAiReply(${JSONObject.quote(reply)})")
+                    val startMs = System.currentTimeMillis()
+                    val (reply, tps) = session.complete(prompt, systemPrompt, maxTokens.coerceIn(16, 256))
+                    val sec = (System.currentTimeMillis() - startMs) / 1000.0
+                    notifyJs("window.onNativeAiReply && window.onNativeAiReply(${JSONObject.quote(reply)}, $tps, $sec)")
                 } catch (e: Exception) {
-                    notifyJs("window.onNativeAiError && window.onNativeAiError(${JSONObject.quote(e.message ?: "Error")})")
+                    notifyJs("window.onNativeAiError && window.onNativeAiError(${JSONObject.quote(e.message ?: "Inference error")})")
                 }
             }
         }
@@ -270,8 +297,7 @@ class RunnerActivity : Activity() {
                     }
                 }
                 val dir = File(filesDir, "luna_storage").apply { mkdirs() }
-                File(dir, name).writeBytes(bytes)
-                "Saved: $name"
+                File(dir, name).writeBytes(bytes); "Saved: $name"
             } catch (e: Exception) { "Save error: ${e.message}" }
         }
         @JavascriptInterface fun setFlash(on: Boolean): Boolean = try {
@@ -311,8 +337,7 @@ class RunnerActivity : Activity() {
         @JavascriptInterface fun saveFile(name: String, body: String): String {
             val dir = File(filesDir, "luna_storage").apply { mkdirs() }
             val safe = File(name).name.ifEmpty { "note.txt" }
-            File(dir, safe).writeText(body)
-            return safe
+            File(dir, safe).writeText(body); return safe
         }
         @JavascriptInterface fun readFile(name: String): String {
             val f = File(File(filesDir, "luna_storage"), File(name).name)
