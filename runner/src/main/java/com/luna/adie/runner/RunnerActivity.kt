@@ -18,11 +18,14 @@ import android.os.*
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.widget.*
@@ -58,6 +61,9 @@ class RunnerActivity : Activity() {
     private var loadedModelName = ""
     private var pendingNotif: Pair<String, String>? = null
     private var pendingWebPerm: PermissionRequest? = null
+    private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
 
     companion object {
         private const val REQ_PICK_GGUF = 9001
@@ -67,6 +73,8 @@ class RunnerActivity : Activity() {
         private const val REQ_NOTIF_PERM = 9005
         private const val REQ_WEB_CAM_PERM = 9006
         private const val REQ_PICK_AI_PHOTO = 9007
+        private const val REQ_PICK_CHAR_PNG = 9008
+        private const val REQ_FILE_CHOOSER = 9009
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -87,6 +95,8 @@ class RunnerActivity : Activity() {
                 val webView = WebView(this).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    settings.allowFileAccess = true
+                    settings.allowContentAccess = true
                     settings.mediaPlaybackRequiresUserGesture = false
                     addJavascriptInterface(GgufJsBridge(), "LunaGGUF")
                     addJavascriptInterface(DeviceJsBridge(), "LunaDevice")
@@ -101,6 +111,26 @@ class RunnerActivity : Activity() {
                                         requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_WEB_CAM_PERM)
                                     }
                                 } else request.grant(request.resources)
+                            }
+                        }
+
+                        override fun onShowFileChooser(
+                            webView: WebView?,
+                            filePathCallback: ValueCallback<Array<Uri>>?,
+                            fileChooserParams: FileChooserParams?
+                        ): Boolean {
+                            fileChooserCallback?.onReceiveValue(null)
+                            fileChooserCallback = filePathCallback
+                            val intent = fileChooserParams?.createIntent() ?: Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                            }
+                            return try {
+                                startActivityForResult(intent, REQ_FILE_CHOOSER)
+                                true
+                            } catch (_: Exception) {
+                                fileChooserCallback = null
+                                false
                             }
                         }
                     }
@@ -119,6 +149,42 @@ class RunnerActivity : Activity() {
         }
     }
 
+    private fun ensureTts(onReady: (() -> Unit)? = null) {
+        if (tts != null && ttsReady) {
+            onReady?.invoke()
+            return
+        }
+        if (tts == null) {
+            tts = TextToSpeech(this) { status ->
+                ttsReady = (status == TextToSpeech.SUCCESS)
+                if (ttsReady) {
+                    tts?.language = Locale.US
+                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {}
+                        override fun onDone(utteranceId: String?) {
+                            if (utteranceId != null && utteranceId.startsWith("wav:")) {
+                                val outName = utteranceId.removePrefix("wav:")
+                                val outFile = File(File(filesDir, "luna_storage"), outName)
+                                val b64 = if (outFile.exists()) Base64.encodeToString(outFile.readBytes(), Base64.NO_WRAP) else ""
+                                notifyJs("window.onTtsWavReady && window.onTtsWavReady(${JSONObject.quote(outName)}, ${JSONObject.quote("data:audio/wav;base64,$b64")})")
+                            }
+                        }
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) {
+                            notifyJs("window.onTtsError && window.onTtsError('TTS synthesis failed')")
+                        }
+                        override fun onError(utteranceId: String?, errorCode: Int) {
+                            notifyJs("window.onTtsError && window.onTtsError('TTS error code: $errorCode')")
+                        }
+                    })
+                    onReady?.invoke()
+                } else {
+                    notifyJs("window.onTtsError && window.onTtsError('TextToSpeech engine unavailable')")
+                }
+            }
+        }
+    }
+
     private fun autoLoadSavedModel() {
         val saved = File(filesDir, "models/active_model.gguf")
         val nameFile = File(filesDir, "models/model_name.txt")
@@ -133,19 +199,41 @@ class RunnerActivity : Activity() {
             val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
             if (idx != -1 && cursor.moveToFirst()) return cursor.getString(idx)
         }
-        return "model.gguf"
+        return "image.png"
     }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_FILE_CHOOSER) {
+            val results = if (resultCode == RESULT_OK) {
+                WebChromeClient.FileChooserParams.parseResult(resultCode, data)
+            } else null
+            fileChooserCallback?.onReceiveValue(results)
+            fileChooserCallback = null
+            return
+        }
         if (resultCode != RESULT_OK) return
         when (requestCode) {
             REQ_PICK_GGUF -> data?.data?.let { importModelFromUri(it) }
             REQ_PICK_AI_PHOTO -> data?.data?.let { uri ->
                 scope.launch(Dispatchers.IO) {
-                    val bmp = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
-                    if (bmp != null) processBitmapForAi(bmp)
+                    runCatching {
+                        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                    }.onSuccess { bmp ->
+                        if (bmp != null) processBitmapForAi(bmp)
+                    }
+                }
+            }
+            REQ_PICK_CHAR_PNG -> data?.data?.let { uri ->
+                scope.launch(Dispatchers.IO) {
+                    runCatching {
+                        val bmp = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                        if (bmp != null) processPngCharacter(bmp, getFileName(uri))
+                        else notifyJs("window.onCharacterPngError && window.onCharacterPngError('Could not decode image')")
+                    }.onFailure {
+                        notifyJs("window.onCharacterPngError && window.onCharacterPngError(${JSONObject.quote(it.message ?: "Import failed")})")
+                    }
                 }
             }
             REQ_TAKE_PHOTO -> {
@@ -158,6 +246,25 @@ class RunnerActivity : Activity() {
                 if (spoken.isNotEmpty()) notifyJs("window.onVoiceResult && window.onVoiceResult(${JSONObject.quote(spoken)})")
             }
         }
+    }
+
+    private fun processPngCharacter(bmp: Bitmap, originalName: String) {
+        val maxSide = max(bmp.width, bmp.height)
+        val scaled = if (maxSide > 768) {
+            val ratio = 768f / maxSide
+            Bitmap.createScaledBitmap(
+                bmp,
+                (bmp.width * ratio).toInt().coerceAtLeast(1),
+                (bmp.height * ratio).toInt().coerceAtLeast(1),
+                true
+            )
+        } else bmp
+
+        val baos = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.PNG, 100, baos)
+        val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+        val dataUrl = "data:image/png;base64,$b64"
+        notifyJs("window.onCharacterPngPicked && window.onCharacterPngPicked(${JSONObject.quote(originalName)}, ${JSONObject.quote(dataUrl)})")
     }
 
     private fun processBitmapForAi(bmp: Bitmap) {
@@ -252,7 +359,7 @@ class RunnerActivity : Activity() {
                 val cpuThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
                 val model = Llama.loadModel(
                     modelPath = file.absolutePath,
-                    config = LlamaConfig(contextSize = 512, threads = cpuThreads)
+                    config = LlamaConfig(contextSize = 2048, threads = cpuThreads)
                 )
                 activeSession = object : GgufSession {
                     override suspend fun complete(prompt: String, systemPrompt: String, maxTokens: Int): Pair<String, Float> {
@@ -286,7 +393,7 @@ class RunnerActivity : Activity() {
             }
         }
 
-        @JavascriptInterface fun ask(prompt: String, systemPrompt: String) = askWithLimit(prompt, systemPrompt, 64)
+        @JavascriptInterface fun ask(prompt: String, systemPrompt: String) = askWithLimit(prompt, systemPrompt, 256)
 
         @JavascriptInterface fun askWithLimit(prompt: String, systemPrompt: String, maxTokens: Int) {
             val session = activeSession ?: return notifyJs("window.onNativeAiError && window.onNativeAiError('Tap Import .gguf Model first.')")
@@ -294,7 +401,7 @@ class RunnerActivity : Activity() {
             scope.launch(Dispatchers.IO) {
                 try {
                     val startMs = System.currentTimeMillis()
-                    val (reply, tps) = session.complete(prompt, systemPrompt, maxTokens.coerceIn(16, 300))
+                    val (reply, tps) = session.complete(prompt, systemPrompt, maxTokens.coerceIn(16, 1024))
                     val sec = (System.currentTimeMillis() - startMs) / 1000.0
                     notifyJs("window.onNativeAiReply && window.onNativeAiReply(${JSONObject.quote(reply)}, $tps, $sec)")
                 } catch (e: Exception) {
@@ -305,6 +412,13 @@ class RunnerActivity : Activity() {
     }
 
     inner class DeviceJsBridge {
+        @JavascriptInterface fun pickCharacterPng() {
+            runOnUiThread {
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE); type = "image/*"
+                }, REQ_PICK_CHAR_PNG)
+            }
+        }
         @JavascriptInterface fun pickPhotoForAi() {
             runOnUiThread {
                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -318,6 +432,61 @@ class RunnerActivity : Activity() {
                     startActivityForResult(Intent(MediaStore.ACTION_IMAGE_CAPTURE), REQ_TAKE_PHOTO)
                 } else requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAM_PERM)
             }
+        }
+        @JavascriptInterface fun speakText(text: String, pitch: Float, rate: Float) {
+            runOnUiThread {
+                ensureTts {
+                    tts?.setPitch(pitch.coerceIn(0.5f, 2.0f))
+                    tts?.setSpeechRate(rate.coerceIn(0.5f, 2.0f))
+                    tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "speak_${System.currentTimeMillis()}")
+                }
+            }
+        }
+        @JavascriptInterface fun stopSpeaking() {
+            runOnUiThread { tts?.stop() }
+        }
+        @JavascriptInterface fun ttsToWav(text: String, outName: String, pitch: Float, rate: Float) {
+            runOnUiThread {
+                val safeName = File(outName).name.ifEmpty { "voice_${System.currentTimeMillis()}.wav" }
+                    .let { if (it.endsWith(".wav", ignoreCase = true)) it else "$it.wav" }
+                val dir = File(filesDir, "luna_storage").apply { mkdirs() }
+                val outFile = File(dir, safeName)
+                ensureTts {
+                    tts?.setPitch(pitch.coerceIn(0.5f, 2.0f))
+                    tts?.setSpeechRate(rate.coerceIn(0.5f, 2.0f))
+                    tts?.synthesizeToFile(text, null, outFile, "wav:$safeName")
+                }
+            }
+        }
+        @JavascriptInterface fun saveMediaToDownloads(base64OrDataUrl: String, fileName: String, mimeType: String): String {
+            return try {
+                val b64 = if (base64OrDataUrl.contains("base64,")) base64OrDataUrl.substringAfter("base64,") else base64OrDataUrl
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                if (bytes.isEmpty()) return "Save error: Video data was empty (0 bytes)"
+                val safeName = File(fileName).name.ifEmpty { "anime_${System.currentTimeMillis()}.webm" }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val isMp4 = mimeType.contains("mp4", ignoreCase = true) || safeName.endsWith(".mp4", ignoreCase = true)
+                    val collection = if (isMp4) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                    val relPath = if (isMp4) "Movies/AnimeforgeAI" else "Download/AnimeforgeAI"
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                    val uri = contentResolver.insert(collection, values)
+                    if (uri != null) {
+                        contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                        values.clear()
+                        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                        contentResolver.update(uri, values, null, null)
+                        return "Saved to $relPath/$safeName (${bytes.size / 1024} KB)"
+                    }
+                }
+                val dir = File(filesDir, "luna_storage").apply { mkdirs() }
+                File(dir, safeName).writeBytes(bytes)
+                "Saved internally: $safeName (${bytes.size / 1024} KB)"
+            } catch (e: Exception) { "Save error: ${e.message}" }
         }
         @JavascriptInterface fun savePhoto(dataUrl: String): String {
             return try {
@@ -401,7 +570,15 @@ class RunnerActivity : Activity() {
         }
     }
 
-    override fun onDestroy() { super.onDestroy(); scope.cancel() }
+    override fun onDestroy() {
+        super.onDestroy()
+        tts?.stop()
+        tts?.shutdown()
+        val sessionToClose = activeSession
+        activeSession = null
+        CoroutineScope(Dispatchers.IO).launch { runCatching { sessionToClose?.close() } }
+        scope.cancel()
+    }
 
     private fun buildNativeCodeUi(fileName: String, code: String): View {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#1E1E1E")) }
